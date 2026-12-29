@@ -46,6 +46,16 @@ Pick the lowest height where clock and header read correctly (`"video_height"`).
 wrong, pin them per channel in `config.json`: `"crops": {"clock": [x, y, w, h], "header": [x, y, w, h]}`
 (fractions of the frame).
 
+**No LLM API budget?** Run the model on the Colab GPU instead. No key needed. Run this cell before `process`
+(again after every reconnect), and use `"llm_provider": "ollama", "llm_model": "qwen3:14b"` in cell 2:
+
+```python
+!apt-get -qq install -y zstd && curl -fsSL https://ollama.com/install.sh | sh
+import subprocess, time
+subprocess.Popen(['ollama', 'serve'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(5)
+!ollama pull qwen3:14b
+```
+
 **No market data yet?** Set `"data_provider": "csv"` and skip cell 4. Calls, times and instruments are still
 extracted, so the Phase 2 check works; every row in `results.csv` is `NO_DATA`. Once you have data, change the
 provider and rerun `process`: transcription and screen OCR are reused.

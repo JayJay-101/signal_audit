@@ -55,9 +55,10 @@ class Config:
     clock_dense_step_s: float = 1.13
     clock_periodic_s: float = 150.0
     # intent
-    llm_provider: str = "anthropic"  # anthropic | openai | keyword
-    llm_model: str = "claude-opus-5-6"
-    llm_base_url: str = ""           # for openai-compatible servers
+    llm_provider: str = "anthropic"  # anthropic | openai | ollama (local GPU, free) | keyword
+    llm_model: str = "claude-opus-5-6"  # for ollama e.g. "qwen3:14b"
+    llm_base_url: str = ""           # openai-compatible or ollama server
+    llm_num_ctx: int = 16384         # ollama context window; its small default would cut prompts
     review_confidence: float = 0.7
     merge_window_s: int = 180
     # market data

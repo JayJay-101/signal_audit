@@ -5,8 +5,10 @@ import json
 import re
 
 import pandas as pd
+import requests
 
 from config import UNDERLYINGS, Config, get_secret
+from manifest import fingerprint as hash_text
 
 INTENTS = ["ENTRY_BUY", "ENTRY_SELL", "EXIT", "BOOK_PARTIAL", "SL_SET", "SL_TRAIL", "TARGET_SET",
            "CONDITIONAL", "COMMENTARY"]
@@ -115,6 +117,25 @@ def _openai(cfg: Config, prompt: str) -> str:
     return resp.choices[0].message.content
 
 
+def _ollama_url(cfg: Config, path: str) -> str:
+    return (cfg.llm_base_url or "http://127.0.0.1:11434").rstrip("/") + path
+
+
+def _ollama(cfg: Config, prompt: str) -> str:
+    resp = requests.post(_ollama_url(cfg, "/api/chat"), timeout=900, json={
+        "model": cfg.llm_model, "stream": False, "think": False, "format": _schema(),
+        "options": {"temperature": 0, "seed": 7, "num_ctx": cfg.llm_num_ctx},
+        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]})
+    if resp.status_code != 200:
+        raise RuntimeError(f"ollama {resp.status_code}: {resp.text[:300]}")
+    body = resp.json()
+    used = body.get("prompt_eval_count", 0) + body.get("eval_count", 0)
+    if body.get("done_reason") != "stop" or used >= cfg.llm_num_ctx:
+        raise RuntimeError(f"LLM output unusable (done_reason={body.get('done_reason')}, tokens={used}); "
+                           "raise llm_num_ctx")
+    return body["message"]["content"]
+
+
 def _keyword(chunk, ids) -> list[dict]:
     """No-LLM smoke-test fallback. Low confidence on purpose: everything goes to review."""
     rules = [("EXIT", r"\bexit|nikal"), ("ENTRY_BUY", r"\bbuy\b|kharid|le\s*lo"), ("ENTRY_SELL", r"\bsell\b|becho"),
@@ -150,14 +171,17 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
                                           r.option_type if isinstance(r.option_type, str) else "") if x != "")
 
     utts, found, raw = utterances(words), {}, {}
-    for chunk, ids in chunks(utts):
+    # small local models do better on shorter chunks
+    for chunk, ids in chunks(utts, core=20 if cfg.llm_provider == "ollama" else 40):
         if cfg.llm_provider == "keyword":
             items = _keyword(chunk, ids)
         else:
             prompt = _prompt(chunk, ids, screen_label)
-            call = {"anthropic": _anthropic, "openai": _openai}[cfg.llm_provider]
-            raw[prompt] = cached.get(prompt) or call(cfg, prompt)
-            items = json.loads(raw[prompt])["calls"]
+            call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama}[cfg.llm_provider]
+            # keyed by model and instructions too, so switching models never reuses another model's reply
+            key = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(SYSTEM)}\n{prompt}"
+            raw[key] = cached.get(key) or call(cfg, prompt)
+            items = json.loads(raw[key])["calls"]
         for item in items:
             if item["intent"] == "COMMENTARY" or item["utterance_id"] not in ids:
                 continue
@@ -167,6 +191,8 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
                 **item, "media_start_ms": start, "media_end_ms": end, "quote_matched": exact,
                 "raw_text": utt["text"], "spoken_underlying": item.get("underlying", ""),
                 "spoken_strike": item.get("strike", 0), "spoken_option_type": item.get("option_type", "")}
+    if cfg.llm_provider == "ollama" and raw:  # free the GPU for the next video's transcription
+        requests.post(_ollama_url(cfg, "/api/generate"), json={"model": cfg.llm_model, "keep_alive": 0}, timeout=60)
     return sorted(found.values(), key=lambda c: c["media_end_ms"]), raw
 
 

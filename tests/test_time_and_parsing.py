@@ -124,3 +124,31 @@ def test_frame_sampler_does_not_drift(tmp_path, rate):
         tenths = img[..., 0].mean() * 219 / 255
         off = (tenths - t / 100 + 100) % 200 - 100
         assert abs(off) <= 2.5, (t, off)
+
+
+def test_local_model_request_and_truncation_guard(monkeypatch):
+    import config
+
+    sent = {}
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, reason):
+            self.reason = reason
+
+        def json(self):
+            return {"done_reason": self.reason, "message": {"content": '{"calls": []}'}}
+
+    def fake(url, json=None, **kw):
+        sent.update(url=url, **json)
+        return Resp(fake.reason)
+
+    monkeypatch.setattr(intent.requests, "post", fake)
+    cfg = config.Config(llm_provider="ollama", llm_model="qwen3:14b")
+    fake.reason = "stop"
+    assert intent._ollama(cfg, "hi") == '{"calls": []}'
+    assert sent["url"].endswith("/api/chat") and sent["options"]["num_ctx"] == 16384 and "properties" in sent["format"]
+    fake.reason = "length"
+    with pytest.raises(RuntimeError):
+        intent._ollama(cfg, "hi")
