@@ -243,3 +243,26 @@ def test_three_side_by_side_charts_are_read_separately(tmp_path):
     screen = instrument.screen_timeline([(0, ocr_clock.grab(video, 3000))], boxes["header"])
     assert list(screen.option_type) == ["CE", "CE", "PE"] and list(screen.strike) == [25350] * 3
     assert list(screen.chart_price) == [80.25, 80.25, 28.75]
+
+
+def test_one_tall_strip_serves_both_layouts():
+    box = lambda text, x, y: (text, (x, y, x + 200, y + 20))
+    ticker = box("NIFTY 50 25,328.25 -2.10", 60, 10)
+    gold = box("GOLDM 05 Feb 1,24,579.00", 500, 10)
+    header = box("NIFTY 50 · 1 · NSE O25,338.65 H25,338.65 L25,320.95 C25,329.65", 60, 90)
+    panes = instrument.parse_panes([ticker, gold, header], 1280)
+    assert [(p["underlying"], p["chart_price"]) for p in panes] == [("NIFTY", 25329.65)]
+    assert instrument.parse_panes([ticker, gold], 1280)[0]["underlying"] == ""
+
+
+def test_spread_is_not_a_price_and_one_misread_expiry_is_outvoted():
+    assert instrument.parse_header("NIFTY 29 Dec 25350 Put · NSE O1.00 C28.80 +1.70")["chart_price"] == 28.8
+    assert instrument.parse_header("NIFTY 29 Dec 25350 Put · NSE C28.75 0.10 BUY")["chart_price"] == 28.75
+    quote = [("28.80", (10, 0, 60, 15)), ("0.10", (70, 8, 90, 20)), ("SELL", (15, 18, 55, 30)), ("121", (200, 0, 230, 15))]
+    assert instrument.quote_price(quote) == 28.8
+    import pandas as pd
+
+    frames = [_screen((25350, "PE", 28.75), ms=ms) for ms in (1000, 2000, 3000)]
+    frames[2].loc[0, "expiry_day"] = 20
+    got = instrument.resolve({"media_end_ms": 3500}, pd.concat(frames, ignore_index=True))
+    assert got["expiry_day"] == 29

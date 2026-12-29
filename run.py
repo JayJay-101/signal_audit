@@ -155,7 +155,11 @@ class Video:
                     # no past expiries available (Dhan, or no market data at all): take the screen's date
                     e = date(self.trade_date.year, c["expiry_month"], c["expiry_day"])
                     e = e if e >= self.trade_date else e.replace(year=e.year + 1)
-                    flags.append("expiry_from_screen_only")
+                    if (e - self.trade_date).days > 60:  # an index option this far out is a misread
+                        e = None
+                        flags.append("expiry_misread")
+                    else:
+                        flags.append("expiry_from_screen_only")
                 if e:
                     c["expiry"] = e.isoformat()
                 else:

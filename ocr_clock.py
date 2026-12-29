@@ -137,13 +137,15 @@ def detect_crops(video_path: str, start_ms: int, end_ms: int, header_match, samp
                 line = y1 - y0
                 # full width (charts can sit side by side), header row plus the SELL/BUY boxes below it,
                 # very little above (ticker strips live there)
-                header.append((y0, x0, [0.0, max(y0 - line * 0.4, 0) / h, 1.0, min(line * 3.6 / h, 0.2)]))
+                header.append((max(y0 - line * 0.6, 0) / h, min(y0 + line * 5.5, h) / h))
     found = {}
     if clock:
         x, y, bw, bh = max(clock, key=lambda c: c[0])[1]
         found["clock"] = [round(v, 4) for v in (max(x - bw * 0.15, 0), max(y - bh * 0.25, 0), bw * 1.3, bh * 1.5)]
     if header:
-        found["header"] = [round(v, 4) for v in sorted(header)[len(header) // 2][2]]
+        # union of every layout seen (index view and option view put headers at different heights)
+        top = min(a for a, _ in header)
+        found["header"] = [0.0, round(top, 4), 1.0, round(min(max(b for _, b in header) - top, 0.25), 4)]
     return found
 
 

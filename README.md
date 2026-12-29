@@ -46,6 +46,9 @@ Pick the lowest height where clock and header read correctly (`"video_height"`).
 wrong, pin them per channel in `config.json`: `"crops": {"clock": [x, y, w, h], "header": [x, y, w, h]}`
 (fractions of the frame).
 
+For the IndMoney-style layout tested so far (index view and three-chart option view), this works:
+`"crops": {"clock": [0, 0.055, 0.213, 0.094], "header": [0, 0.15, 1, 0.21]}` with `"video_height": 720`.
+
 **No LLM API budget?** Run the model on the Colab GPU instead. No key needed. Run this cell before `process`
 (again after every reconnect), and use `"llm_provider": "ollama", "llm_model": "qwen3:14b"` in cell 2:
 
