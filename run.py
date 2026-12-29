@@ -113,8 +113,7 @@ class Video:
         media = fetch.probe_media(video)
         frames = ocr_clock.iter_frames(video, self.start_ms, self.end_ms, self.cfg.header_step_s,
                                        media["width"], media["height"])
-        words = pd.read_csv(self.dir / "words.csv", keep_default_na=False)
-        screen = instrument.screen_timeline(frames, boxes["header"], instrument.wanted_times(words))
+        screen = instrument.screen_timeline(frames, boxes["header"])
         write_csv(self.dir / "screen.csv", screen)
 
     def segments(self):
@@ -304,14 +303,14 @@ class Video:
             "fetch": [c.video_height, self.args.video_file],
             "speech": [self.start_ms, self.end_ms, c.whisper_model, c.whisper_beam, c.vad_min_silence_ms],
             "clock": [c.crops, c.clock_dense_s, c.clock_dense_step_s, c.clock_periodic_s],
-            "screen": [c.header_step_s, intent.KEYWORDS.pattern],
+            "screen": [c.header_step_s],
             "intent": [c.llm_provider, c.llm_model, intent.SYSTEM],
             "instrument": [c.data_provider, c.merge_window_s],
             "score": [self.meta["trade_date"], c.reaction_delay_s, c.slippage_points, c.slippage_pct,
                       c.max_hold_min, c.max_gap_min, c.breakeven_pct, c.default_sl_pct, c.default_target_pct,
                       c.price_check_tol_pct, c.review_confidence, config.SESSIONS, sorted(config.HOLIDAYS)],
         }
-        upstream = {"fetch": [], "speech": [], "clock": [], "screen": ["clock", "speech"],
+        upstream = {"fetch": [], "speech": [], "clock": [], "screen": ["clock"],
                     "intent": ["speech", "screen"], "instrument": ["intent"], "score": ["instrument"]}
         for name in STAGES:
             fps[name] = fingerprint(inputs[name], [fps[u] for u in upstream[name]])

@@ -105,3 +105,22 @@ def test_llm_reply_is_parsed_timed_and_cached(monkeypatch):
     assert [(c["intent"], c["media_end_ms"]) for c in calls] == [("ENTRY_BUY", 1150)]
     again, _ = intent.extract(config.Config(), words, pd.DataFrame(), raw)
     assert again == calls and len(seen) == 1
+
+
+@pytest.mark.parametrize("rate", ["30000/1001", "25", "30"])
+def test_frame_sampler_does_not_drift(tmp_path, rate):
+    """Brightness encodes the frame's own time in tenths of a second (mod 200)."""
+    import subprocess
+
+    from ocr_clock import iter_frames
+
+    video = str(tmp_path / "ramp.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=black:s=64x64:r={rate}:d=600",
+                    "-vf", "format=yuv420p,geq=lum='16+mod(floor(T*10)\\,200)':cb=128:cr=128",
+                    "-qp", "0", "-preset", "ultrafast", video], check=True)
+    frames = list(iter_frames(video, 0, 600_000, 1.0, 64, 64))
+    assert len(frames) == 600
+    for t, img in frames[7::37]:
+        tenths = img[..., 0].mean() * 219 / 255
+        off = (tenths - t / 100 + 100) % 200 - 100
+        assert abs(off) <= 2.5, (t, off)

@@ -1,6 +1,8 @@
 # signal_audit: YouTube live options-call accuracy analyzer
 
-Private research tool. Do not republish video content. Media is deleted once its screen data is extracted.
+Private research tool. Do not republish video content. The chart header is OCR'd every second of the whole
+video; frames are decoded in memory and never saved. The downloaded media sits on Colab's local disk (not
+Drive) and is deleted once the screen stage is done.
 
 Stages (each resumable): `fetch > speech > clock > screen > intent > instrument > score`, then CSVs.
 

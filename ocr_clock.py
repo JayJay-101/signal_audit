@@ -50,15 +50,16 @@ def grab(video_path: str, t_ms: float):
 
 
 def iter_frames(video_path: str, start_ms: int, end_ms: int, step_s: float, width: int, height: int):
-    """(media_ms, frame) every step_s from a single decode pass; each is the first frame at/after its time."""
-    pick = f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{step_s - 0.001})'"
+    """(media_ms, frame) every step_s from a single decode pass. Frames live in memory only.
+    fps=30 first keeps n*step_s equal to media time; picking by grid slot cannot accumulate drift."""
+    pick = f"fps=30,select='isnan(prev_selected_t)+gt(floor(t/{step_s}+0.001),floor(prev_selected_t/{step_s}+0.001))'"
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{start_ms / 1000:.3f}",
                              "-t", f"{(end_ms - start_ms) / 1000:.3f}", "-i", video_path, "-an", "-vf", pick,
                              "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
                             stdout=subprocess.PIPE)
     size, n = width * height * 3, 0
     try:
-        while len(raw := proc.stdout.read(size)) == size:
+        while len(raw := proc.stdout.read(size)) == size and start_ms + n * step_s * 1000 < end_ms:
             yield start_ms + int(n * step_s * 1000), np.frombuffer(raw, np.uint8).reshape(height, width, 3)
             n += 1
     finally:

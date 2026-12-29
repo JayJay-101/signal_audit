@@ -50,7 +50,7 @@ class Config:
     vad_min_silence_ms: int = 700
     # screen OCR. Crops are [x, y, w, h] as fractions of the frame; empty = auto-detect.
     crops: dict = dc.field(default_factory=dict)  # {"clock": [...], "header": [...]}
-    header_step_s: float = 3.0    # near trade keywords; 30 s elsewhere
+    header_step_s: float = 1.0    # whole video; frames are never written to disk
     clock_dense_s: float = 60.0
     clock_dense_step_s: float = 1.13
     clock_periodic_s: float = 150.0

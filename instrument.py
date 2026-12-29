@@ -8,7 +8,6 @@ import cv2
 import numpy as np
 import pandas as pd
 
-import intent
 import ocr_clock
 from config import STRIKE_STEP
 
@@ -60,28 +59,10 @@ def parse_header(text: str) -> dict:
     return out
 
 
-def wanted_times(words: pd.DataFrame, background_s: float = 30.0):
-    """Predicate on media_ms: around any trade keyword (independent of the LLM), plus a sparse background."""
-    windows = [(u["start_ms"] - 12_000, u["end_ms"] + 6_000) for u in intent.utterances(words)
-               if intent.KEYWORDS.search(u["text"])]
-    step = int(background_s * 1000)
-    last = {"slot": None}
-
-    def wanted(t: int) -> bool:
-        if t // step != last["slot"]:
-            last["slot"] = t // step
-            return True
-        return any(a <= t <= b for a, b in windows)
-
-    return wanted
-
-
-def screen_timeline(frames, box, wanted=lambda t: True) -> pd.DataFrame:
+def screen_timeline(frames, box) -> pd.DataFrame:
     """frames = iterable of (media_ms, image). OCR is skipped while the header crop barely changes."""
     rows, previous, last = [], None, None
     for t, img in frames:
-        if not wanted(t):
-            continue
         part = ocr_clock.crop(img, box)
         small = cv2.resize(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), (320, 48))
         if previous is None or np.mean(cv2.absdiff(small, previous)) > 0.8:
