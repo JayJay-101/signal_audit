@@ -14,13 +14,16 @@ OUT_OF_SCOPE = re.compile(r"FIN\s*NIFTY|MIDCP|NIFTY\s*NEXT|GOLD|SILVER|CRUDE|BTC
 EXPIRY_RE = re.compile(r"(?<!\d)([0-3]?\d)\s*(" + "|".join(MONTHS) + r")[A-Z]*")
 STRIKE_RE = re.compile(r"(\d[\d,]{4,})\s*(PUT|CALL|PE|CE)(?![A-Z])")
 NUM = r"([\d,]+(?:\.\d+)?)"
-OHLC_RE = re.compile(rf"O\s*{NUM}\s*H\s*{NUM}\s*L\s*{NUM}\s*C\s*{NUM}")
+OHLC_RE = re.compile(rf"[O0]\s*{NUM}\s*H\s*{NUM}\s*L\s*{NUM}\s*C\s*{NUM}")
 QUOTE_RE = re.compile(rf"{NUM}\s*(?:SELL|BUY)")
 
 
-def is_header(text: str) -> bool:
-    t = text.upper()
-    return ("NIFTY" in t or "SENSEX" in t) and bool(re.search(r"NSE|BSE|PUT|CALL|\bCE\b|\bPE\b|·", t))
+def is_chart_header(row: str) -> bool:
+    """A chart's own header: an index name followed by OHLC values or an option. A price ticker has neither."""
+    t = " ".join(row.upper().split())
+    if not t.startswith(("NIFTY", "BANKNIFTY", "BANK NIFTY", "SENSEX")):
+        return False
+    return bool(re.search(r"[O0]\s*\d[\d,]*\.\d+\s*H\s*\d", t) or STRIKE_RE.search(t))
 
 
 def underlying_of(text: str) -> str:

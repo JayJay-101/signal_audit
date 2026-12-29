@@ -80,7 +80,7 @@ class Video:
     def crops(self, video_path: str) -> dict:
         found = dict(self.cfg.crops)
         if not {"clock", "header"} <= set(found):
-            auto = ocr_clock.detect_crops(video_path, self.start_ms, self.end_ms, instrument.is_header)
+            auto = ocr_clock.detect_crops(video_path, self.start_ms, self.end_ms, instrument.is_chart_header)
             found = {**auto, **found}
         missing = {"clock", "header"} - set(found)
         if missing:
@@ -354,7 +354,8 @@ class Video:
 def probe(cfg, args):
     """Show what OCR sees on real frames, per resolution, before trusting any crop."""
     out = Path(cfg.work_dir) / "probe"
-    out.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(out, ignore_errors=True)  # never show images from an earlier run
+    out.mkdir(parents=True)
     start = args.start_min * 60
     sources = {}
     if args.video_file:
@@ -367,8 +368,15 @@ def probe(cfg, args):
     for label, (path, base) in sources.items():
         img = ocr_clock.grab(path, base + 10_000)
         cv2.imwrite(str(out / f"frame_{label}.png"), img)
-        boxes = {**ocr_clock.detect_crops(path, int(base), int(base) + 20_000, instrument.is_header, 4), **cfg.crops}
+        boxes = {**ocr_clock.detect_crops(path, int(base), int(base) + 20_000, instrument.is_chart_header, 4), **cfg.crops}
         print(f"\n== {label}: {img.shape[1]}x{img.shape[0]} crops={boxes}")
+        h, w = img.shape[:2]
+        marked = img.copy()
+        for x, y, bw, bh in boxes.values():
+            cv2.rectangle(marked, (int(x * w), int(y * h)), (int((x + bw) * w), int((y + bh) * h)), (0, 0, 255), 2)
+        cv2.imwrite(str(out / f"frame_{label}.png"), marked)
+        if missing := {"clock", "header"} - set(boxes):
+            print(f"  NOT FOUND: {sorted(missing)}")
         for name, box in boxes.items():
             part = ocr_clock.crop(img, box)
             cv2.imwrite(str(out / f"{name}_{label}.png"), part)

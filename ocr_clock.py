@@ -14,23 +14,22 @@ import cv2
 import numpy as np
 
 CLOCK_RE = re.compile(r"(?<!\d)([0-2]?\d)\s*[:.]\s*([0-5]\d)\s*[:.]\s*([0-5]\d)(?!\d)\s*([AP]\.?M\.?)?", re.I)
-_ENGINE = None
+_ENGINES: dict = {}
 
 
-def _engine():
-    global _ENGINE
-    if _ENGINE is None:
+def _engine(side: int = 960):
+    if side not in _ENGINES:
         import logging
         from rapidocr import RapidOCR
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
         # the default scales the short side UP to 736 px, which makes wide header strips very slow
-        _ENGINE = RapidOCR(params={"Det.limit_type": "max", "Det.limit_side_len": 960})
-    return _ENGINE
+        _ENGINES[side] = RapidOCR(params={"Det.limit_type": "max", "Det.limit_side_len": side})
+    return _ENGINES[side]
 
 
-def ocr(img) -> list[tuple[str, tuple[int, int, int, int]]]:
+def ocr(img, side: int = 960) -> list[tuple[str, tuple[int, int, int, int]]]:
     """[(text, (x0, y0, x1, y1))] in reading order."""
-    out = _engine()(img, use_det=True, use_cls=True, use_rec=True)  # flags are sticky in rapidocr
+    out = _engine(side)(img, use_det=True, use_cls=True, use_rec=True)  # flags are sticky in rapidocr
     if out is None or out.txts is None:
         return []
     items = []
@@ -110,25 +109,37 @@ def read_clock(video_path: str, box, t_ms: float) -> int | None:
     return value if value is not None else parse_clock(" ".join(t for t, _ in ocr(part)))
 
 
+def same_line(items, anchor) -> tuple[str, int]:
+    """Text and right edge of the boxes on the anchor's line, from the anchor rightwards."""
+    ax0, ay0, _, ay1 = anchor
+    row = sorted((b, t) for t, b in items
+                 if abs((b[1] + b[3]) - (ay0 + ay1)) <= (ay1 - ay0) and b[0] >= ax0 - 2)
+    return " ".join(t for _, t in row), max(b[2] for b, _ in row)
+
+
 def detect_crops(video_path: str, start_ms: int, end_ms: int, header_match, samples: int = 8) -> dict:
     """Find the burned-in clock (largest HH:MM:SS text) and the chart header on real frames."""
     clock, header = [], []
-    for t in np.linspace(start_ms, end_ms - 2000, samples):
+    for t in np.linspace(start_ms + 500, end_ms - 2000, samples):
         img = grab(video_path, t)
         if img is None:
             continue
+        # chart header text is tiny: enlarge the frame for this search
+        scale = max(1920 / img.shape[1], 1)
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         h, w = img.shape[:2]
-        items = ocr(img)
+        items = ocr(img, side=1920)
         for text, (x0, y0, x1, y1) in items:
             if parse_clock(text) is not None:
                 clock.append((y1 - y0, [x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h]))
-            if header_match(text):
+            row, right = same_line(items, (x0, y0, x1, y1))
+            if header_match(row):
                 line = y1 - y0
-                # header row, OHLC to its right, SELL/BUY boxes just below
                 left = max(x0 - line, 0)
-                right = min(max(x1 + 6 * line, left + 0.7 * w), w)  # leave room for OHLC digits
-                header.append((y0, x0, [left / w, max(y0 - line * 0.5, 0) / h,
-                                        (right - left) / w, min(line * 5 / h, 0.25)]))
+                right = min(right + 4 * line, w)
+                # header row plus the SELL/BUY boxes below it; very little above (ticker strips live there)
+                header.append((y0, x0, [left / w, max(y0 - line * 0.4, 0) / h,
+                                        (right - left) / w, min(line * 3.6 / h, 0.2)]))
     found = {}
     if clock:
         x, y, bw, bh = max(clock, key=lambda c: c[0])[1]

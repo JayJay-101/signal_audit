@@ -166,3 +166,34 @@ def test_grab_survives_ffmpeg_abort_on_clipped_av1(tmp_path):
         pytest.skip("no AV1 encoder")
     subprocess.run(["ffmpeg", "-v", "error", "-ss", "12.3", "-t", "20", "-i", full, "-c", "copy", part], check=True)
     assert grab(part, 0).shape == (360, 640, 3)
+
+
+@pytest.mark.parametrize("width,height", [(854, 480), (1280, 720)])
+def test_header_detection_skips_the_ticker_strip(tmp_path, width, height):
+    """Mock of a real layout: banner, big clock, price ticker, then the small chart header."""
+    import subprocess
+
+    from matplotlib import font_manager
+    from PIL import Image, ImageDraw, ImageFont
+
+    import ocr_clock
+
+    img = Image.new("RGB", (1280, 720), "white")
+    d = ImageDraw.Draw(img)
+    font = lambda size: ImageFont.truetype(font_manager.findfont("DejaVu Sans"), size)
+    d.text((10, 45), "09:17:33", font=font(40), fill="black")
+    d.text((60, 140), "NIFTY 50 25,328.25 -2.10    SENSEX 82,468.69 -0.13%    GOLDM 05 Feb 1,24,579.00",
+           font=font(14), fill="black")
+    d.text((60, 205), "NIFTY 50 · 1 · NSE  O25,338.65 H25,338.65 L25,320.95 C25,329.65 -9.70", font=font(15),
+           fill="black")
+    d.text((60, 228), "TRENDKHATAR 10  25,344.53", font=font(13), fill="black")
+    img.resize((width, height), Image.LANCZOS).save(tmp_path / "f.png")
+    video = str(tmp_path / "v.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-loop", "1", "-i", str(tmp_path / "f.png"), "-t", "6", "-r", "5",
+                    "-pix_fmt", "yuv420p", video], check=True)
+
+    boxes = ocr_clock.detect_crops(video, 0, 6000, instrument.is_chart_header, 2)
+    text = " ".join(t for t, _ in ocr_clock.ocr(ocr_clock.crop(ocr_clock.grab(video, 3000), boxes["header"])))
+    got = instrument.parse_header(text)
+    assert got["underlying"] == "NIFTY" and got["chart_price"] == 25329.65 and "SENSEX" not in text
+    assert ocr_clock.read_clock(video, boxes["clock"], 3000) == 9 * 3600 + 17 * 60 + 33
