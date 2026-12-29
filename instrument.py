@@ -4,8 +4,6 @@ from __future__ import annotations
 import re
 from datetime import date
 
-import cv2
-import numpy as np
 import pandas as pd
 
 import ocr_clock
@@ -60,15 +58,11 @@ def parse_header(text: str) -> dict:
 
 
 def screen_timeline(frames, box) -> pd.DataFrame:
-    """frames = iterable of (media_ms, image). OCR is skipped while the header crop barely changes."""
-    rows, previous, last = [], None, None
+    """OCR the header of every sampled frame. frames = iterable of (media_ms, image)."""
+    rows = []
     for t, img in frames:
-        part = ocr_clock.crop(img, box)
-        small = cv2.resize(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), (320, 48))
-        if previous is None or np.mean(cv2.absdiff(small, previous)) > 0.8:
-            text = " ".join(x for x, _ in ocr_clock.ocr(part))
-            last, previous = {"header_text": text, **parse_header(text)}, small
-        rows.append({"media_ms": t, **last})
+        text = " ".join(x for x, _ in ocr_clock.ocr(ocr_clock.crop(img, box)))
+        rows.append({"media_ms": t, "header_text": text, **parse_header(text)})
     return pd.DataFrame(rows)
 
 
