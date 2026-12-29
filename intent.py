@@ -166,9 +166,13 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
         seen = screen[(screen.media_ms <= ms) & (screen.underlying.fillna("") != "")] if len(screen) else screen
         if not len(seen):
             return ""
-        r = seen.iloc[-1]
-        return " ".join(str(x) for x in (r.underlying, "" if pd.isna(r.strike) else int(r.strike),
-                                          r.option_type if isinstance(r.option_type, str) else "") if x != "")
+        labels = []
+        for r in seen[seen.media_ms == seen.media_ms.iloc[-1]].itertuples():
+            label = " ".join(str(x) for x in (r.underlying, "" if pd.isna(r.strike) else int(r.strike),
+                                               r.option_type if isinstance(r.option_type, str) else "") if x != "")
+            if label not in labels:
+                labels.append(label)
+        return " | ".join(labels)
 
     utts, found, raw = utterances(words), {}, {}
     # small local models do better on shorter chunks

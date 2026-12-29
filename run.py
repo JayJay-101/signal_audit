@@ -274,7 +274,9 @@ class Video:
             if c.get("chart_price") and c.get("chart_price_ms") is not None:
                 probe = (self.ist(int(c["chart_price_ms"])), c["chart_price"])
             provider.note = ""
-            if not inst["option_type"]:
+            if "option_type_ambiguous" in c["instrument_flags"]:
+                bars, provider.note = marketdata.empty(), "call or put not known"
+            elif not inst["option_type"]:
                 bars = index_bars  # he called the index itself
             elif inst["expiry"] and inst["strike"]:
                 bars = provider.bars(inst, self.trade_date, probe)
@@ -380,9 +382,12 @@ def probe(cfg, args):
         for name, box in boxes.items():
             part = ocr_clock.crop(img, box)
             cv2.imwrite(str(out / f"{name}_{label}.png"), part)
-            text = " ".join(t for t, _ in ocr_clock.ocr(part))
-            parsed = ocr_clock.parse_clock(text) if name == "clock" else instrument.parse_header(text)
-            print(f"  {name}: {text!r} -> {parsed}")
+            if name == "clock":
+                text = " ".join(t for t, _ in ocr_clock.ocr(part))
+                print(f"  clock: {text!r} -> {ocr_clock.parse_clock(text)}")
+                continue
+            for i, pane in enumerate(instrument.parse_panes(ocr_clock.ocr(part, side=1920), part.shape[1])):
+                print(f"  chart {i}: {pane}")
     print(f"\nimages in {out}")
 
 

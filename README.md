@@ -103,6 +103,8 @@ Or export browser cookies to a file and set `"cookies_file"`.
 
 ## How to read the numbers
 
+* Several charts side by side (e.g. Call and Put): every header is read. What he says ("call"/"put") picks one.
+  If he does not say, the call is flagged `option_type_ambiguous` and scored `NO_DATA`, not guessed.
 * `as_called`: no delay/slippage, his quoted entry/SL/target; without a quoted entry, the open of the
   minute he spoke in. `executable`: first 1-minute open after `call_time + reaction_delay_s`, with slippage.
 * MFE/MAE ignore the part of an exit bar that may have happened after the exit. `secs_to_*` are at bar resolution.

@@ -109,12 +109,12 @@ def read_clock(video_path: str, box, t_ms: float) -> int | None:
     return value if value is not None else parse_clock(" ".join(t for t, _ in ocr(part)))
 
 
-def same_line(items, anchor) -> tuple[str, int]:
-    """Text and right edge of the boxes on the anchor's line, from the anchor rightwards."""
+def same_line(items, anchor) -> str:
+    """Text of the boxes on the anchor's line, from the anchor rightwards."""
     ax0, ay0, _, ay1 = anchor
     row = sorted((b, t) for t, b in items
                  if abs((b[1] + b[3]) - (ay0 + ay1)) <= (ay1 - ay0) and b[0] >= ax0 - 2)
-    return " ".join(t for _, t in row), max(b[2] for b, _ in row)
+    return " ".join(t for _, t in row)
 
 
 def detect_crops(video_path: str, start_ms: int, end_ms: int, header_match, samples: int = 8) -> dict:
@@ -132,14 +132,12 @@ def detect_crops(video_path: str, start_ms: int, end_ms: int, header_match, samp
         for text, (x0, y0, x1, y1) in items:
             if parse_clock(text) is not None:
                 clock.append((y1 - y0, [x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h]))
-            row, right = same_line(items, (x0, y0, x1, y1))
+            row = same_line(items, (x0, y0, x1, y1))
             if header_match(row):
                 line = y1 - y0
-                left = max(x0 - line, 0)
-                right = min(right + 4 * line, w)
-                # header row plus the SELL/BUY boxes below it; very little above (ticker strips live there)
-                header.append((y0, x0, [left / w, max(y0 - line * 0.4, 0) / h,
-                                        (right - left) / w, min(line * 3.6 / h, 0.2)]))
+                # full width (charts can sit side by side), header row plus the SELL/BUY boxes below it,
+                # very little above (ticker strips live there)
+                header.append((y0, x0, [0.0, max(y0 - line * 0.4, 0) / h, 1.0, min(line * 3.6 / h, 0.2)]))
     found = {}
     if clock:
         x, y, bw, bh = max(clock, key=lambda c: c[0])[1]

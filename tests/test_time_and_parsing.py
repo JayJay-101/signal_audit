@@ -197,3 +197,49 @@ def test_header_detection_skips_the_ticker_strip(tmp_path, width, height):
     got = instrument.parse_header(text)
     assert got["underlying"] == "NIFTY" and got["chart_price"] == 25329.65 and "SENSEX" not in text
     assert ocr_clock.read_clock(video, boxes["clock"], 3000) == 9 * 3600 + 17 * 60 + 33
+
+
+def _screen(*panes, ms=10_000):
+    import pandas as pd
+
+    return pd.DataFrame([{"media_ms": ms, "underlying": "NIFTY", "expiry_day": 29, "expiry_month": 12,
+                          "strike": k, "option_type": t, "chart_price": price} for k, t, price in panes])
+
+
+def test_speech_picks_between_call_and_put_charts():
+    screen = _screen((25350, "CE", 80.25), (25350, "CE", 80.25), (25350, "PE", 28.75))
+    put = instrument.resolve({"media_end_ms": 12_000, "spoken_option_type": "PE"}, screen)
+    assert (put["option_type"], put["chart_price"], put["strike"]) == ("PE", 28.75, 25350)
+    unsaid = instrument.resolve({"media_end_ms": 12_000}, screen)
+    assert unsaid["option_type"] == "" and "option_type_ambiguous" in unsaid["instrument_flags"]
+
+
+def test_charts_shown_after_the_phrase_are_not_used():
+    got = instrument.resolve({"media_end_ms": 1_000}, _screen((25350, "CE", 80), ms=30_000))
+    assert got["instrument_source"] == "none"
+
+
+def test_three_side_by_side_charts_are_read_separately(tmp_path):
+    import subprocess
+
+    from matplotlib import font_manager
+    from PIL import Image, ImageDraw, ImageFont
+
+    import ocr_clock
+
+    img = Image.new("RGB", (1280, 720), "white")
+    d = ImageDraw.Draw(img)
+    font = lambda size: ImageFont.truetype(font_manager.findfont("DejaVu Sans"), size)
+    d.text((10, 45), "09:47:33", font=font(40), fill="black")
+    for x, kind, price in ((45, "Call", "80.25"), (465, "Call", "80.25"), (850, "Put", "28.75")):
+        d.text((x, 140), f"NIFTY 29 Dec ₹25350 {kind} · NSE", font=font(14), fill="black")
+        d.text((x, 158), f"O81.00 H82.00 L79.00 C{price}", font=font(12), fill="black")
+    img.save(tmp_path / "f.png")
+    video = str(tmp_path / "v.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-loop", "1", "-i", str(tmp_path / "f.png"), "-t", "6", "-r", "5",
+                    "-pix_fmt", "yuv420p", video], check=True)
+
+    boxes = ocr_clock.detect_crops(video, 0, 6000, instrument.is_chart_header, 2)
+    screen = instrument.screen_timeline([(0, ocr_clock.grab(video, 3000))], boxes["header"])
+    assert list(screen.option_type) == ["CE", "CE", "PE"] and list(screen.strike) == [25350] * 3
+    assert list(screen.chart_price) == [80.25, 80.25, 28.75]

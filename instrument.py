@@ -60,12 +60,34 @@ def parse_header(text: str) -> dict:
     return out
 
 
+def parse_panes(items, width: int) -> list[dict]:
+    """One result per chart pane. items = OCR boxes of the header strip. Charts sit side by side, so each
+    header starts a column and everything to its right (up to the next header) belongs to it."""
+    anchors = []
+    for text, (x0, *_) in sorted(items, key=lambda it: it[1][0]):
+        t = text.upper()
+        if underlying_of(t) and re.search(r"NSE|BSE|PUT|CALL|\bCE\b|\bPE\b|\d{5}", t):
+            if not anchors or x0 - anchors[-1] > 0.15 * width:
+                anchors.append(x0)
+    if not anchors:
+        anchors = [0]
+    edges = [0] + [x - int(0.03 * width) for x in anchors[1:]] + [width + 1]
+    panes = []
+    for left, right in zip(edges, edges[1:]):
+        column = [it for it in items if left <= it[1][0] < right]
+        column.sort(key=lambda it: ((it[1][1] + it[1][3]) // 30, it[1][0]))
+        text = " ".join(t for t, _ in column)
+        panes.append({"header_text": text, **parse_header(text)})
+    return panes
+
+
 def screen_timeline(frames, box) -> pd.DataFrame:
-    """OCR the header of every sampled frame. frames = iterable of (media_ms, image)."""
+    """OCR the header strip of every sampled frame: one row per (time, pane)."""
     rows = []
     for t, img in frames:
-        text = " ".join(x for x, _ in ocr_clock.ocr(ocr_clock.crop(img, box)))
-        rows.append({"media_ms": t, "header_text": text, **parse_header(text)})
+        part = ocr_clock.crop(img, box)
+        panes = parse_panes(ocr_clock.ocr(part, side=1920), part.shape[1])
+        rows += [{"media_ms": t, "pane": i, **pane} for i, pane in enumerate(panes)]
     return pd.DataFrame(rows)
 
 
@@ -74,47 +96,74 @@ def expiry_from_master(day: int, month: int, trade_date: date, expiries: list[da
     return min(hits) if hits else None
 
 
-def pick_screen_row(screen: pd.DataFrame, media_end_ms: int):
-    """Last header seen at or before the end of the phrase (no lookahead); short forward fallback."""
+def _value(row, key):
+    v = getattr(row, key)
+    return None if v is None or (not isinstance(v, str) and pd.isna(v)) else v
+
+
+def recent_instruments(screen: pd.DataFrame, media_end_ms: int) -> list:
+    """Distinct instruments on screen up to the end of the phrase (no lookahead), newest sighting of each.
+    Looks back 10 s so one unreadable frame cannot hide a pane; if nothing, the last one within 60 s."""
     if screen.empty:
-        return None, False
-    before = screen[(screen.media_ms <= media_end_ms) & (screen.media_ms >= media_end_ms - 60_000)]
-    usable = before[before.underlying.fillna("") != ""]
-    if usable.empty:
-        after = screen[(screen.media_ms > media_end_ms) & (screen.media_ms <= media_end_ms + 6_000)]
-        usable = after[after.underlying.fillna("") != ""]
-    if usable.empty:
-        return None, False
-    recent = before[before.media_ms >= media_end_ms - 15_000]
-    keys = {(r.underlying, r.strike, r.option_type) for r in recent.itertuples() if r.underlying}
-    return usable.iloc[-1], len({str(k) for k in keys}) > 1
+        return []
+    seen = screen[screen.underlying.fillna("") != ""]
+    past = seen[(seen.media_ms <= media_end_ms) & (seen.media_ms >= media_end_ms - 60_000)]
+    window = past[past.media_ms >= media_end_ms - 10_000]
+    if window.empty and not past.empty:
+        window = past[past.media_ms == past.media_ms.max()]
+    if window.empty:
+        window = seen[(seen.media_ms > media_end_ms) & (seen.media_ms <= media_end_ms + 6_000)]
+    latest = {}
+    for row in window.sort_values("media_ms").itertuples():
+        latest[(row.underlying, _value(row, "strike"), _value(row, "option_type") or "")] = row
+    return sorted(latest.values(), key=lambda r: r.media_ms)
 
 
 def resolve(call: dict, screen: pd.DataFrame) -> dict:
-    """Screen is primary, speech fills gaps; disagreements are flagged, never silently resolved."""
-    row, changed = pick_screen_row(screen, call["media_end_ms"])
-    said_u = call.get("spoken_underlying") or ""
-    said_k = int(call.get("spoken_strike") or 0)
-    said_t = call.get("spoken_option_type") or ""
-    flags = ["header_changed"] if changed else []
+    """Screen gives the instrument; speech picks among several charts and fills gaps.
+    Anything that cannot be decided is flagged and left unscored, never guessed."""
+    said = {"underlying": call.get("spoken_underlying") or "", "strike": int(call.get("spoken_strike") or 0),
+            "option_type": call.get("spoken_option_type") or ""}
     out = {"underlying": "", "expiry_day": None, "expiry_month": None, "strike": None,
            "option_type": "", "chart_price": None, "chart_price_ms": None, "instrument_source": "none"}
-    if row is not None:
-        out.update(underlying=row.underlying, instrument_source="screen", chart_price_ms=int(row.media_ms))
-        for key in ("expiry_day", "expiry_month", "strike", "chart_price"):
-            if not pd.isna(row[key]):
-                out[key] = row[key] if key == "chart_price" else int(row[key])
-        out["option_type"] = row.option_type if isinstance(row.option_type, str) else ""
-        for name, said, seen in (("underlying", said_u, out["underlying"]), ("strike", said_k, out["strike"]),
-                                 ("type", said_t, out["option_type"])):
-            if said and seen and said != seen:
-                flags.append(f"speech_screen_{name}_mismatch")
-        if not out["option_type"] and said_t and said_k:
-            # index chart on screen while he names an option: expiry stays unknown
-            out.update(strike=said_k, option_type=said_t, instrument_source="screen+speech", chart_price=None)
-            flags.append("option_from_speech_only")
-    elif said_u:
-        out.update(underlying=said_u, strike=said_k or None, option_type=said_t, instrument_source="speech")
-        flags.append("no_screen_instrument")
+    flags = []
+    rows = recent_instruments(screen, call["media_end_ms"])
+    if not rows:
+        if said["underlying"]:
+            out.update(underlying=said["underlying"], strike=said["strike"] or None,
+                       option_type=said["option_type"], instrument_source="speech")
+            flags.append("no_screen_instrument")
+        out["instrument_flags"] = ";".join(flags)
+        return out
+
+    matches = rows
+    for key, label in (("underlying", "underlying"), ("option_type", "type"), ("strike", "strike")):
+        if not said[key]:
+            continue
+        kept = [r for r in matches if (_value(r, key) or "") == said[key]]
+        if kept:
+            matches = kept
+        elif any(_value(r, key) for r in matches):
+            flags.append(f"speech_screen_{label}_mismatch")
+    # option charts win over an index chart shown beside them
+    matches = [r for r in matches if _value(r, "option_type")] or matches
+    best = matches[-1]
+    types = {_value(r, "option_type") for r in matches if _value(r, "option_type")}
+    if len({(r.underlying, _value(r, "strike"), _value(r, "option_type")) for r in matches}) > 1:
+        flags.append("several_charts_on_screen")
+
+    out.update(underlying=best.underlying, instrument_source="screen", chart_price_ms=int(best.media_ms))
+    for key in ("expiry_day", "expiry_month", "strike"):
+        if _value(best, key) is not None:
+            out[key] = int(_value(best, key))
+    out.update(option_type=_value(best, "option_type") or "", chart_price=_value(best, "chart_price"))
+    if len(types) > 1:  # call and put both showing and he did not say which
+        out.update(option_type="", chart_price=None)
+        flags.append("option_type_ambiguous")
+    elif not out["option_type"] and said["option_type"] and said["strike"]:
+        # index chart on screen while he names an option: expiry stays unknown
+        out.update(strike=said["strike"], option_type=said["option_type"], instrument_source="screen+speech",
+                   chart_price=None)
+        flags.append("option_from_speech_only")
     out["instrument_flags"] = ";".join(flags)
     return out
