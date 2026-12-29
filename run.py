@@ -151,8 +151,8 @@ class Video:
                 if u not in expiries:
                     expiries[u] = provider.expiries(u, self.trade_date)
                 e = instrument.expiry_from_master(c["expiry_day"], c["expiry_month"], self.trade_date, expiries[u])
-                if not e and not provider.master_backed:
-                    # this provider's master has no past expiries; verified later against the chart price
+                if not e and (not provider.master_backed or not expiries[u]):
+                    # no past expiries available (Dhan, or no market data at all): take the screen's date
                     e = date(self.trade_date.year, c["expiry_month"], c["expiry_day"])
                     e = e if e >= self.trade_date else e.replace(year=e.year + 1)
                     flags.append("expiry_from_screen_only")

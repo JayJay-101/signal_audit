@@ -46,6 +46,10 @@ Pick the lowest height where clock and header read correctly (`"video_height"`).
 wrong, pin them per channel in `config.json`: `"crops": {"clock": [x, y, w, h], "header": [x, y, w, h]}`
 (fractions of the frame).
 
+**No market data yet?** Set `"data_provider": "csv"` and skip cell 4. Calls, times and instruments are still
+extracted, so the Phase 2 check works; every row in `results.csv` is `NO_DATA`. Once you have data, change the
+provider and rerun `process`: transcription and screen OCR are reused.
+
 Cell 4: check the market-data adapter with your account (do this before a full run)
 ```python
 go('check-data', '--underlying', 'NIFTY', '--date', 'YYYY-MM-DD',
