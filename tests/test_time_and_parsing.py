@@ -1,0 +1,107 @@
+import math
+from datetime import date
+
+import pytest
+
+import instrument
+import intent
+from ocr_clock import Calibrator, offset_at, parse_clock
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("10:08:01", 36481), ("01:05:00", 13 * 3600 + 300), ("12:00:00", 43200), ("3:30:00 PM", 15 * 3600 + 1800),
+    ("IST 09.15.00", 9 * 3600 + 900), ("no clock", None), ("25:00:00", None),
+])
+def test_parse_clock(text, expected):
+    assert parse_clock(text) == expected
+
+
+def fake_reader(offset_for):
+    return lambda t: math.floor((t + offset_for(t)) / 1000)
+
+
+def test_offset_recovered_within_stated_error():
+    true = 36_000_437
+    segs = Calibrator(fake_reader(lambda t: true), frame_ms=0).calibrate(0, 600_000)
+    assert len(segs) == 1
+    assert abs(segs[0]["offset_ms"] - true) <= segs[0]["offset_error_ms"] <= 100
+
+
+def test_jump_is_split_and_located():
+    before, after = 36_000_250, 36_090_250  # stream paused 90 s at t=400s
+    segs = Calibrator(fake_reader(lambda t: before if t < 400_000 else after), 0).calibrate(0, 900_000)
+    assert [round(s["offset_ms"], -3) for s in segs] == [36_000_000, 36_090_000]
+    assert segs[0]["end_ms"] < 400_000 <= segs[1]["start_ms"]
+    assert segs[1]["start_ms"] - segs[0]["end_ms"] <= 2000
+    assert offset_at(segs, 100_000)[0] == segs[0]["offset_ms"]
+
+
+def test_single_misread_is_ignored():
+    good = fake_reader(lambda t: 36_000_000)
+    segs = Calibrator(lambda t: good(t) + 3600 if 210_000 < t < 210_200 else good(t), 0).calibrate(0, 600_000)
+    assert len(segs) == 1
+
+
+@pytest.mark.parametrize("text,strike,kind", [
+    ("NIFTY 29 Dec ₹25350 Put · NSE O101.5 H103 L100 C102.25", 25350, "PE"),
+    ("NIFTY29Dec725350Put-NSE", 25350, "PE"),  # rupee sign read as 7
+    ("BANKNIFTY 29 DEC 59,500 CE NSE", 59500, "CE"),
+    ("SENSEX 31 Dec ₹85000 Call · BSE", 85000, "CE"),
+    ("NIFTY 50 · NSE O25000 H25010 L24990 C25005", None, ""),
+])
+def test_parse_header(text, strike, kind):
+    got = instrument.parse_header(text)
+    assert (got["strike"], got["option_type"]) == (strike, kind)
+
+
+def test_out_of_scope_header():
+    for text in ("GOLD 5 Feb FUT · MCX", "FINNIFTY 27 Jan 26000 Call · NSE", "BTCUSD"):
+        assert instrument.parse_header(text)["underlying"] == ""
+
+
+def test_expiry_comes_from_master_list():
+    master = [date(2026, 12, 29), date(2027, 1, 5)]
+    assert instrument.expiry_from_master(29, 12, date(2026, 12, 22), master) == date(2026, 12, 29)
+    assert instrument.expiry_from_master(5, 1, date(2026, 12, 30), master) == date(2027, 1, 5)
+    assert instrument.expiry_from_master(30, 12, date(2026, 12, 22), master) is None
+
+
+def test_phrase_end_is_the_quoted_words():
+    utt = {"start_ms": 0, "end_ms": 5000, "words": [("abhi", 0, 300), ("buy", 400, 700), ("karo,", 800, 1100),
+                                                    ("dekhte", 3000, 3500)]}
+    assert intent.phrase_times(utt, "buy karo") == (400, 1100, True)
+    assert intent.phrase_times(utt, "not said") == (0, 5000, False)
+
+
+def test_repeat_calls_merge_until_exit():
+    def call(ms, kind, **kw):
+        return {"call_id": f"v-{ms}", "media_end_ms": ms, "intent": kind, "underlying": "NIFTY", "strike": 25350,
+                "option_type": "PE", "side": "BUY", **kw}
+    calls = [call(0, "ENTRY_BUY"), call(20_000, "ENTRY_BUY", sl_price=90), call(60_000, "EXIT"),
+             call(80_000, "ENTRY_BUY")]
+    assert [(c["media_end_ms"], c["intent"]) for c in intent.merge_repeats(calls, 180)] == [
+        (0, "ENTRY_BUY"), (20_000, "SL_SET"), (60_000, "EXIT"), (80_000, "ENTRY_BUY")]
+
+
+def test_llm_reply_is_parsed_timed_and_cached(monkeypatch):
+    import json
+
+    import pandas as pd
+
+    import config
+
+    words = pd.DataFrame([{"word": w, "start_ms": i * 300, "end_ms": i * 300 + 250}
+                          for i, w in enumerate("yahan put buy karo dosto".split())])
+    seen = []
+
+    def fake(cfg, prompt):
+        seen.append(prompt)
+        item = {"utterance_id": 0, "quote": "buy karo", "intent": "ENTRY_BUY", "strike": 0, "side": "BUY",
+                "option_type": "PE", "underlying": "", "confidence": 0.9}
+        return json.dumps({"calls": [item, {**item, "intent": "COMMENTARY"}]})
+
+    monkeypatch.setattr(intent, "_anthropic", fake)
+    calls, raw = intent.extract(config.Config(), words, pd.DataFrame(), {})
+    assert [(c["intent"], c["media_end_ms"]) for c in calls] == [("ENTRY_BUY", 1150)]
+    again, _ = intent.extract(config.Config(), words, pd.DataFrame(), raw)
+    assert again == calls and len(seen) == 1

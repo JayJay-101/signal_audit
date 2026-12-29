@@ -1,0 +1,197 @@
+"""Transcript -> trade-call intents. Keyword prefilter, then an LLM returning strict JSON."""
+from __future__ import annotations
+
+import json
+import re
+
+import pandas as pd
+
+from config import UNDERLYINGS, Config, get_secret
+
+INTENTS = ["ENTRY_BUY", "ENTRY_SELL", "EXIT", "BOOK_PARTIAL", "SL_SET", "SL_TRAIL", "TARGET_SET",
+           "CONDITIONAL", "COMMENTARY"]
+ENTRY_INTENTS = ("ENTRY_BUY", "ENTRY_SELL", "CONDITIONAL")
+
+KEYWORDS = re.compile(
+    r"\b(buy|bye|sell|exit|entry|enter|book|target|sl|stop\s*loss|stoploss|trail|call|put|ce|pe|"
+    r"breakout|break\s*down|above|below|long|short|hold|cost|profit|loss|lo|le\s*lo|becho|bech|kharid|nikal|"
+    r"nikl|upar|neeche|niche)\b|खरीद|बेच|निकल|टारगेट|टार्गेट|स्टॉप|एंट्री|एग्जिट|बाय|सेल|बुक|ऊपर|नीचे|कॉल|पुट|लेलो|ले लो",
+    re.I)
+
+SYSTEM = """You label an Indian index-options live stream transcript (Hindi, Hinglish, English, speech-to-text with errors).
+Report every trade instruction the speaker gives to viewers about NIFTY, BANKNIFTY or SENSEX or their options.
+Only report utterances listed under CLASSIFY; CONTEXT lines are for understanding only.
+
+intent:
+ENTRY_BUY / ENTRY_SELL: an instruction to open now. ENTRY_SELL means writing/shorting an option. "Sell" that means closing a bought position is EXIT.
+CONDITIONAL: an entry that depends on a price level not yet reached ("120 ke upar buy"). Set condition_level, condition_direction and side.
+EXIT, BOOK_PARTIAL, SL_SET, SL_TRAIL, TARGET_SET: management of an open trade.
+COMMENTARY: everything else, including hindsight ("maine bola tha buy"), teaching, hypotheticals, and reading button or indicator labels aloud. Omit commentary unless it is borderline.
+
+Rules:
+- quote: copy the exact consecutive transcript words that complete the instruction (the listener can act once they end).
+- Numbers: 0 means not stated. entry_price/sl_price/target_price are absolute levels; sl_points/target_points are distances ("10 point ka SL").
+- level_basis: "index" if the levels are index spot levels, "premium" if option premium.
+- sl_to_cost: true for "SL cost pe / cost to cost".
+- underlying/strike/option_type: only what the speech says; leave empty/0 otherwise. The screen label is given for context only.
+- side: BUY or SELL for entries, otherwise empty.
+- Do not drop or change a call because of what is said later; abandoned calls still count.
+- is_repeat: true if this restates an instruction already given shortly before.
+- confidence 0..1: how sure you are that this is a real, current instruction with the fields right."""
+
+
+def _schema() -> dict:
+    s, n, b = {"type": "string"}, {"type": "number"}, {"type": "boolean"}
+    props = {"utterance_id": {"type": "integer"}, "quote": s, "intent": {"type": "string", "enum": INTENTS},
+             "underlying": {"type": "string", "enum": ["", *UNDERLYINGS]}, "strike": n,
+             "option_type": {"type": "string", "enum": ["", "CE", "PE"]},
+             "side": {"type": "string", "enum": ["", "BUY", "SELL"]}, "entry_price": n, "sl_price": n,
+             "sl_points": n, "sl_to_cost": b, "target_price": n, "target_points": n, "condition_level": n,
+             "condition_direction": {"type": "string", "enum": ["", "above", "below"]},
+             "level_basis": {"type": "string", "enum": ["premium", "index", "unknown"]},
+             "is_repeat": b, "confidence": n}
+    item = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    return {"type": "object", "properties": {"calls": {"type": "array", "items": item}},
+            "required": ["calls"], "additionalProperties": False}
+
+
+def utterances(words: pd.DataFrame, gap_ms: int = 700, max_ms: int = 12_000) -> list[dict]:
+    out, cur = [], []
+    for w in words.itertuples():
+        if cur and (w.start_ms - cur[-1].end_ms > gap_ms or w.end_ms - cur[0].start_ms > max_ms
+                    or str(cur[-1].word).endswith(("?", "।", "."))):
+            out.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        out.append(cur)
+    return [{"id": i, "start_ms": int(u[0].start_ms), "end_ms": int(u[-1].end_ms),
+             "text": " ".join(str(w.word) for w in u),
+             "words": [(str(w.word), int(w.start_ms), int(w.end_ms)) for w in u]}
+            for i, u in enumerate(out)]
+
+
+def chunks(utts: list[dict], core: int = 40, context: int = 8):
+    """(context+core+context, ids to classify); only chunks containing a keyword hit are sent."""
+    hits = [u["id"] for u in utts if KEYWORDS.search(u["text"])]
+    i = 0
+    while i < len(hits):
+        first = hits[i]
+        ids = [h for h in hits[i:] if h < first + core]
+        i += len(ids)
+        yield utts[max(first - context, 0): ids[-1] + context + 1], set(ids)
+
+
+def _prompt(chunk, ids, screen_label) -> str:
+    lines = [f"[{u['id']}] {'CLASSIFY' if u['id'] in ids else 'CONTEXT'} t={u['start_ms'] / 1000:.1f}s "
+             f"screen={screen_label(u['end_ms'])!r}: {u['text']}" for u in chunk]
+    return "\n".join(lines)
+
+
+def _anthropic(cfg: Config, prompt: str) -> str:
+    import anthropic
+    client = anthropic.Anthropic(api_key=get_secret("ANTHROPIC_API_KEY"), max_retries=4)
+    with client.beta.messages.stream(
+            model=cfg.llm_model, max_tokens=32000, system=SYSTEM,
+            messages=[{"role": "user", "content": prompt}],
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": _schema()}}) as stream:
+        msg = stream.get_final_message()
+    if msg.stop_reason != "end_turn":
+        raise RuntimeError(f"LLM returned no usable output: stop_reason={msg.stop_reason}")
+    return "".join(b.text for b in msg.content if b.type == "text")
+
+
+def _openai(cfg: Config, prompt: str) -> str:
+    from openai import OpenAI
+    client = OpenAI(api_key=get_secret("OPENAI_API_KEY"), base_url=cfg.llm_base_url or None, max_retries=4)
+    resp = client.chat.completions.create(
+        model=cfg.llm_model,
+        messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "calls", "strict": True, "schema": _schema()}})
+    if resp.choices[0].finish_reason != "stop":
+        raise RuntimeError(f"LLM returned no usable output: {resp.choices[0].finish_reason}")
+    return resp.choices[0].message.content
+
+
+def _keyword(chunk, ids) -> list[dict]:
+    """No-LLM smoke-test fallback. Low confidence on purpose: everything goes to review."""
+    rules = [("EXIT", r"\bexit|nikal"), ("ENTRY_BUY", r"\bbuy\b|kharid|le\s*lo"), ("ENTRY_SELL", r"\bsell\b|becho"),
+             ("BOOK_PARTIAL", r"\bbook"), ("SL_SET", r"\bsl\b|stop\s*loss"), ("TARGET_SET", r"target")]
+    out = []
+    for u in chunk:
+        hit = next((name for name, rx in rules if u["id"] in ids and re.search(rx, u["text"], re.I)), None)
+        if hit:
+            out.append({"utterance_id": u["id"], "quote": u["text"], "intent": hit, "confidence": 0.3,
+                        "side": {"ENTRY_BUY": "BUY", "ENTRY_SELL": "SELL"}.get(hit, "")})
+    return out
+
+
+def phrase_times(utt: dict, quote: str) -> tuple[int, int, bool]:
+    """(start_ms, end_ms, exact) of the quoted words; falls back to the utterance (later, never earlier)."""
+    norm = lambda s: re.sub(r"[^\w\u0900-\u097F]", "", s.lower())
+    words = [norm(w) for w, _, _ in utt["words"]]
+    target = [t for t in (norm(x) for x in quote.split()) if t]
+    for i in range(len(words) - len(target) + 1) if target else []:
+        if words[i:i + len(target)] == target:
+            return utt["words"][i][1], utt["words"][i + len(target) - 1][2], True
+    return utt["start_ms"], utt["end_ms"], False
+
+
+def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict) -> tuple[list[dict], dict]:
+    """cached maps prompt -> raw model reply, so reruns cost nothing and are deterministic."""
+    def screen_label(ms):
+        seen = screen[(screen.media_ms <= ms) & (screen.underlying.fillna("") != "")] if len(screen) else screen
+        if not len(seen):
+            return ""
+        r = seen.iloc[-1]
+        return " ".join(str(x) for x in (r.underlying, "" if pd.isna(r.strike) else int(r.strike),
+                                          r.option_type if isinstance(r.option_type, str) else "") if x != "")
+
+    utts, found, raw = utterances(words), {}, {}
+    for chunk, ids in chunks(utts):
+        if cfg.llm_provider == "keyword":
+            items = _keyword(chunk, ids)
+        else:
+            prompt = _prompt(chunk, ids, screen_label)
+            call = {"anthropic": _anthropic, "openai": _openai}[cfg.llm_provider]
+            raw[prompt] = cached.get(prompt) or call(cfg, prompt)
+            items = json.loads(raw[prompt])["calls"]
+        for item in items:
+            if item["intent"] == "COMMENTARY" or item["utterance_id"] not in ids:
+                continue
+            utt = utts[item["utterance_id"]]
+            start, end, exact = phrase_times(utt, item.get("quote", ""))
+            found[(utt["id"], item["intent"], item.get("strike"), item.get("option_type"), item.get("side"))] = {
+                **item, "media_start_ms": start, "media_end_ms": end, "quote_matched": exact,
+                "raw_text": utt["text"], "spoken_underlying": item.get("underlying", ""),
+                "spoken_strike": item.get("strike", 0), "spoken_option_type": item.get("option_type", "")}
+    return sorted(found.values(), key=lambda c: c["media_end_ms"]), raw
+
+
+def call_id(video_id: str, call: dict) -> str:
+    return f"{video_id}-{call['media_end_ms']:09d}-{call['intent']}"
+
+
+def merge_repeats(calls: list[dict], window_s: int) -> list[dict]:
+    """Same entry restated within the window (no exit between) collapses into the first one.
+    Levels first stated in a repeat are kept as later modifications."""
+    out, open_entries = [], {}
+    for c in calls:
+        key = (c.get("underlying"), c.get("strike"), c.get("option_type"), c.get("side"))
+        if c["intent"] == "EXIT":
+            open_entries = {k: v for k, v in open_entries.items() if c.get("underlying") not in ("", None, k[0])}
+        if c["intent"] in ENTRY_INTENTS:
+            first = open_entries.get(key)
+            if first and (c["media_end_ms"] - first["last_ms"] <= window_s * 1000):
+                first["last_ms"] = c["media_end_ms"]
+                for field, intent_name in (("sl_price", "SL_SET"), ("sl_points", "SL_SET"),
+                                           ("target_price", "TARGET_SET"), ("target_points", "TARGET_SET")):
+                    if c.get(field) and not first["call"].get(field):
+                        out.append({**c, "intent": intent_name, "merged_into": first["call"]["call_id"]})
+                        break
+                continue
+            open_entries[key] = {"call": c, "last_ms": c["media_end_ms"]}
+        out.append(c)
+    return out
