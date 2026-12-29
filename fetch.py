@@ -56,7 +56,8 @@ def download(cfg: Config, url: str, video_id: str, height: int | None = None,
         extra["download_ranges"] = download_range_func(None, [section])
     paths = {}
     wanted = {"audio": "bestaudio/best",
-              "video": f"bestvideo[height<={height}]/best[height<={height}]"}
+              # H.264 first: decodes faster than AV1 and avoids an ffmpeg 6.1 crash on clipped AV1
+              "video": f"bestvideo[height<={height}][vcodec^=avc1]/bestvideo[height<={height}]/best[height<={height}]"}
     for kind, fmt in wanted.items():
         stem = f"{kind}{height if kind == 'video' else ''}{'_part' if section else ''}"
         opts = {"format": fmt, "outtmpl": str(directory / f"{stem}.%(ext)s"), **extra}

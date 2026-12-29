@@ -152,3 +152,17 @@ def test_local_model_request_and_truncation_guard(monkeypatch):
     fake.reason = "length"
     with pytest.raises(RuntimeError):
         intent._ollama(cfg, "hi")
+
+
+def test_grab_survives_ffmpeg_abort_on_clipped_av1(tmp_path):
+    import subprocess
+
+    from ocr_clock import grab
+
+    full, part = str(tmp_path / "full.mp4"), str(tmp_path / "part.mp4")
+    made = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=25:d=60",
+                           "-c:v", "libsvtav1", "-g", "125", full], capture_output=True)
+    if made.returncode:
+        pytest.skip("no AV1 encoder")
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "12.3", "-t", "20", "-i", full, "-c", "copy", part], check=True)
+    assert grab(part, 0).shape == (360, 640, 3)

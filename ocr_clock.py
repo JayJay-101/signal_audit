@@ -43,10 +43,12 @@ def ocr(img) -> list[tuple[str, tuple[int, int, int, int]]]:
 def grab(video_path: str, t_ms: float):
     proc = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(t_ms, 0) / 1000:.3f}", "-i", video_path,
                            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
-                          capture_output=True, check=True)
-    if not proc.stdout:
-        return None
-    return cv2.imdecode(np.frombuffer(proc.stdout, np.uint8), cv2.IMREAD_COLOR)
+                          capture_output=True)
+    # ffmpeg 6.1 can abort (assertion) AFTER writing a good frame on clipped AV1 files: judge by the output
+    img = cv2.imdecode(np.frombuffer(proc.stdout, np.uint8), cv2.IMREAD_COLOR) if proc.stdout else None
+    if img is None and proc.returncode:
+        print(f"warning: no frame at {t_ms / 1000:.1f}s: {proc.stderr.decode(errors='replace')[:200]}")
+    return img
 
 
 def iter_frames(video_path: str, start_ms: int, end_ms: int, step_s: float, width: int, height: int):
