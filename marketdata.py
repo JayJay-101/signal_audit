@@ -84,6 +84,44 @@ class CsvProvider(Provider):
         return sorted(out)
 
 
+class ScreenProvider(Provider):
+    """Prices read off his own charts, for when there is no data API. Real observed prices, but only while
+    that chart was on screen, and sampled (default 1 s) so a brief wick can be missed. A minute seen for
+    less than half its samples is left out, so it shows up as a gap rather than a made-up bar."""
+    name = "screen"
+    master_backed = False
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.samples = pd.DataFrame(columns=["ts", "underlying", "strike", "option_type", "price"])
+
+    def load(self, screen: pd.DataFrame, times: list) -> None:
+        price = screen.get("quote_price", screen.chart_price).fillna(screen.chart_price)
+        self.samples = pd.DataFrame({"ts": times, "underlying": screen.underlying,
+                                     "strike": screen.strike.fillna(0), "price": price,
+                                     "option_type": screen.option_type.fillna("")}).dropna(subset=["price"])
+
+    def expiries(self, underlying, trade_date):
+        return []
+
+    def bars(self, inst, day, probe=None):
+        s = self.samples
+        kind = inst.get("option_type") or ""
+        s = s[(s.underlying == inst["underlying"]) & (s.option_type == kind)]
+        if kind:
+            s = s[s.strike == inst["strike"]]
+        if s.empty:
+            self.note = "that chart was never on screen"
+            return empty()
+        s = s.groupby("ts", as_index=False).price.median().sort_values("ts")  # same chart in two panes
+        typical = s.price.rolling(11, center=True, min_periods=1).median()
+        s = s[(s.price - typical).abs() <= 0.15 * typical]  # single-frame digit misreads
+        g = s.groupby(s.ts.dt.floor("min")).price
+        df = g.agg(open="first", high="max", low="min", close="last", n="count")
+        df = df[df.n >= 30 / self.cfg.header_step_s].rename_axis("ts").reset_index()
+        return normalise(df, day)
+
+
 def _request(method: str, url: str, **kw):
     for attempt in range(5):
         resp = requests.request(method, url, timeout=30, **kw)
@@ -276,4 +314,5 @@ def price_matches(bars: pd.DataFrame, at: datetime, price: float, tol_pct: float
 
 
 def make_provider(cfg: Config) -> Provider:
-    return {"csv": CsvProvider, "upstox": UpstoxProvider, "dhan": DhanProvider}[cfg.data_provider](cfg)
+    return {"csv": CsvProvider, "upstox": UpstoxProvider, "dhan": DhanProvider,
+            "screen": ScreenProvider}[cfg.data_provider](cfg)

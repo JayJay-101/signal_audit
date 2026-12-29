@@ -71,3 +71,16 @@ def test_price_cross_check():
     assert marketdata.price_matches(bars, at, 102, 2) == "OK"
     assert marketdata.price_matches(bars, at, 150, 2) == "MISMATCH"
     assert marketdata.price_matches(bars.iloc[:0], at, 102, 2) == "UNVERIFIED"
+
+
+def test_screen_prices_become_bars_and_unseen_minutes_stay_missing():
+    ts = list(pd.date_range("2026-12-01 10:00", periods=180, freq="s", tz="Asia/Kolkata"))
+    price = [100.0 + (i % 60) / 10 for i in range(180)]
+    price[30] = 900.0  # one misread digit
+    kind = ["CE"] * 60 + ["CE"] * 10 + ["PE"] * 50 + ["CE"] * 60  # call chart mostly gone in minute 2
+    screen = pd.DataFrame({"underlying": "NIFTY", "strike": 25350, "option_type": kind, "chart_price": price})
+    provider = marketdata.make_provider(config.Config(data_provider="screen"))
+    provider.load(screen, pd.Series(ts))
+    bars = provider.bars({"underlying": "NIFTY", "strike": 25350, "option_type": "CE"}, DAY)
+    assert [t.minute for t in bars.ts] == [0, 2]
+    assert bars.high.iloc[0] == 105.9 and bars.open.iloc[0] == 100.0

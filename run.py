@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses as dc
 import shutil
 import sys
 from datetime import date, datetime, timedelta
@@ -117,7 +118,9 @@ class Video:
         write_csv(self.dir / "screen.csv", screen)
 
     def segments(self):
-        return read_json(self.dir / "clock.json")["segments"]
+        if not hasattr(self, "_segments"):
+            self._segments = read_json(self.dir / "clock.json")["segments"]
+        return self._segments
 
     def ist(self, media_ms: int) -> datetime:
         offset, _, _ = ocr_clock.offset_at(self.segments(), media_ms)
@@ -268,6 +271,11 @@ class Video:
     def score_positions(self, positions: list):
         provider = marketdata.make_provider(self.cfg)
         results, path = [], []
+        cfg = self.cfg
+        if provider.name == "screen":
+            screen = self.screen()
+            provider.load(screen, pd.Series([self.ist(int(t)) for t in screen.media_ms]))
+            cfg = dc.replace(cfg, max_gap_min=1.0)  # any unseen minute could hide a stop-loss hit
         for p in positions:
             c = p["call"]
             u = c["underlying"]
@@ -288,7 +296,12 @@ class Video:
                 bars, provider.note = marketdata.empty(), "strike or expiry unknown"
             check = marketdata.price_matches(bars, *probe, self.cfg.price_check_tol_pct) if probe else "UNVERIFIED"
             hours = config.session(self.trade_date, EXCHANGE[u], inst["expiry"])
-            for res in score.score_call(p, bars, index_bars, hours, self.cfg):
+            if provider.name == "screen":
+                check = "UNVERIFIED"  # it would only be compared with itself
+            for res in score.score_call(p, bars, index_bars, hours, cfg):
+                if provider.name == "screen" and "data_gap" in res["flags"]:
+                    res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN",
+                               **{k: None for k in ("pnl_points", "pnl_pct", "exit_price", "exit_time")})
                 res.update(call_id=c["call_id"], data_source=provider.name, bar_interval="1m",
                            price_check=check, data_note=provider.note,
                            partial_booked_at=";".join(p["partial_times"]))

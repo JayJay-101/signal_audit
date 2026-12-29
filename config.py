@@ -62,7 +62,7 @@ class Config:
     review_confidence: float = 0.7
     merge_window_s: int = 180
     # market data
-    data_provider: str = "csv"       # upstox | dhan | csv
+    data_provider: str = "csv"       # upstox | dhan | csv | screen (prices read from the video)
     csv_data_dir: str = "/content/drive/MyDrive/yt_calls/market_csv"
     # scoring
     reaction_delay_s: float = 3.0
