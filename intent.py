@@ -179,9 +179,6 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
         for r in seen[seen.media_ms == seen.media_ms.iloc[-1]].itertuples():
             label = " ".join(str(x) for x in (r.underlying, "" if pd.isna(r.strike) else int(r.strike),
                                                r.option_type if isinstance(r.option_type, str) else "") if x != "")
-            price = getattr(r, "chart_price", None)
-            if price is not None and not pd.isna(price):
-                label += f" @{price:g}"
             if label not in labels:
                 labels.append(label)
         return " | ".join(labels)
