@@ -266,3 +266,27 @@ def test_spread_is_not_a_price_and_one_misread_expiry_is_outvoted():
     frames[2].loc[0, "expiry_day"] = 20
     got = instrument.resolve({"media_end_ms": 3500}, pd.concat(frames, ignore_index=True))
     assert got["expiry_day"] == 29
+
+
+def test_whisper_gets_samples_not_a_path(tmp_path, monkeypatch):
+    import subprocess
+
+    import numpy as np
+
+    import config
+    import fetch
+    import speech
+
+    wav = tmp_path / "a.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", str(tmp_path / "s.m4a")], check=True)
+    fetch.extract_wav(str(tmp_path / "s.m4a"), wav, 1.0, 2.0)
+
+    class Fake:
+        def transcribe(self, audio, **kw):
+            assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and abs(len(audio) - 32000) < 800
+            info = type("I", (), {"duration_after_vad": 2.0, "duration": 2.0})
+            return [], info
+
+    monkeypatch.setattr(speech, "_model", lambda cfg: Fake())
+    words, info = speech.transcribe(config.Config(), str(wav), "v", 0)
+    assert words.empty and info["speech_s"] == 2.0

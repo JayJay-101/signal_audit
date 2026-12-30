@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import gc
+import wave
 
+import numpy as np
 import pandas as pd
 
 from config import Config
@@ -28,9 +30,17 @@ def release() -> None:
     gc.collect()
 
 
+def load_wav(path: str) -> np.ndarray:
+    """16 kHz mono PCM (as written by fetch.extract_wav) -> float32. Passing samples to faster-whisper
+    avoids its PyAV decoder, which breaks with av>=19."""
+    with wave.open(path, "rb") as f:
+        assert (f.getframerate(), f.getnchannels(), f.getsampwidth()) == (16000, 1, 2)
+        return np.frombuffer(f.readframes(f.getnframes()), np.int16).astype(np.float32) / 32768.0
+
+
 def transcribe(cfg: Config, wav_path: str, video_id: str, window_start_ms: int) -> tuple[pd.DataFrame, dict]:
     segments, info = _model(cfg).transcribe(
-        wav_path, beam_size=cfg.whisper_beam, word_timestamps=True, multilingual=True,
+        load_wav(wav_path), beam_size=cfg.whisper_beam, word_timestamps=True, multilingual=True,
         vad_filter=True, vad_parameters={"min_silence_duration_ms": cfg.vad_min_silence_ms},
         condition_on_previous_text=False, initial_prompt=PROMPT)
     rows = []
