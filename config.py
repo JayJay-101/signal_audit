@@ -55,7 +55,7 @@ class Config:
     clock_dense_step_s: float = 1.13
     clock_periodic_s: float = 150.0
     # intent
-    llm_provider: str = "anthropic"  # anthropic | openai | ollama (local GPU, free) | keyword
+    llm_provider: str = "anthropic"  # anthropic | openai | ollama (local GPU) | colab (Gemini in Colab) | keyword
     llm_model: str = "claude-opus-5-6"  # for ollama e.g. "qwen3:14b"
     llm_base_url: str = ""           # openai-compatible or ollama server
     llm_num_ctx: int = 16384         # ollama context window; its small default would cut prompts

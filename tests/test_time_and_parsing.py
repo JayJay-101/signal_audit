@@ -344,3 +344,20 @@ def test_model_output_is_tidied():
     out = intent.tidy([{**base, "intent": "ENTRY_BUY", "entry_price": 25350}, {**base, "intent": "SL_SET"},
                        {**base, "intent": "TARGET_SET", "target_price": 0}, {**base, "intent": "EXIT"}])
     assert [(c["intent"], c.get("entry_price", 0)) for c in out] == [("ENTRY_BUY", 0), ("EXIT", 0)]
+
+
+def test_colab_model_reply_is_cleaned_and_bad_intents_retried(monkeypatch):
+    import sys
+    import types
+
+    import config
+
+    replies = ['sorry, no', '```json\n{"calls": [{"utterance_id": "3", "intent": "ENTRY_BUY", "quote": "buy put", '
+               '"strike": null, "option_type": "PUT", "entry_price": "72"}]}\n```']
+    ai = types.SimpleNamespace(generate_text=lambda prompt, model_name: replies.pop(0))
+    monkeypatch.setitem(sys.modules, "google", types.SimpleNamespace(colab=types.SimpleNamespace(ai=ai)))
+    monkeypatch.setitem(sys.modules, "google.colab", types.SimpleNamespace(ai=ai))
+    monkeypatch.setattr(intent.time, "sleep", lambda s: None)
+    got = intent.parse_reply(intent._colab(config.Config(llm_provider="colab"), "x"))[0]
+    assert (got["utterance_id"], got["entry_price"], got["strike"], got["option_type"]) == (3, 72.0, 0, "")
+    assert not replies

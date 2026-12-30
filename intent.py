@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pandas as pd
 import requests
@@ -126,6 +127,47 @@ def _openai(cfg: Config, prompt: str) -> str:
     return resp.choices[0].message.content
 
 
+def parse_reply(text: str) -> list[dict]:
+    """For models without schema enforcement: take the JSON object out of the reply and force field types.
+    Anything unusable raises, so a bad reply is retried rather than silently losing calls."""
+    calls = json.loads(text[text.index("{"): text.rindex("}") + 1])["calls"]
+    fields = _schema()["properties"]["calls"]["items"]["properties"]
+    out = []
+    for raw in calls:
+        item = {}
+        for key, spec in fields.items():
+            value = raw.get(key)
+            if spec["type"] == "number":
+                item[key] = float(value or 0)
+            elif spec["type"] == "boolean":
+                item[key] = value is True or str(value).lower() == "true"
+            else:
+                value = str(value or "")
+                allowed = spec.get("enum")
+                item[key] = value if not allowed or value in allowed else ("unknown" if "unknown" in allowed else "")
+        if item["intent"] not in INTENTS:
+            raise ValueError(f"unknown intent in reply: {raw.get('intent')!r}")
+        item["utterance_id"], item["strike"] = int(raw["utterance_id"]), int(item["strike"])
+        out.append(item)
+    return out
+
+
+def _colab(cfg: Config, prompt: str) -> str:
+    """Colab's built-in Gemini access: no API key, only works inside a notebook kernel."""
+    from google.colab import ai  # type: ignore
+    full = (f"{system_prompt(cfg)}\n\nReply with one JSON object and nothing else, matching this JSON schema:\n"
+            f"{json.dumps(_schema())}\n\nTRANSCRIPT:\n{prompt}")
+    error = None
+    for attempt in range(3):
+        try:
+            reply = ai.generate_text(full, model_name=cfg.llm_model)
+            return json.dumps({"calls": parse_reply(reply)}, ensure_ascii=False)
+        except Exception as exc:  # usage limits and malformed replies both deserve another try
+            error = exc
+            time.sleep(10 * (attempt + 1))
+    raise RuntimeError(f"Colab AI failed 3 times: {type(error).__name__}: {error}")
+
+
 def _ollama_url(cfg: Config, path: str) -> str:
     return (cfg.llm_base_url or "http://127.0.0.1:11434").rstrip("/") + path
 
@@ -190,7 +232,7 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
             items = _keyword(chunk, ids)
         else:
             prompt = _prompt(chunk, ids, screen_label)
-            call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama}[cfg.llm_provider]
+            call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama, "colab": _colab}[cfg.llm_provider]
             # keyed by model and instructions too, so switching models never reuses another model's reply
             key = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(system_prompt(cfg), cfg.llm_think)}\n{prompt}"
             raw[key] = cached.get(key) or call(cfg, prompt)

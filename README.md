@@ -49,6 +49,10 @@ wrong, pin them per channel in `config.json`: `"crops": {"clock": [x, y, w, h], 
 For the IndMoney-style layout tested so far (index view and three-chart option view), this works:
 `"crops": {"clock": [0, 0.055, 0.213, 0.094], "header": [0, 0.15, 1, 0.21]}` with `"video_height": 720`.
 
+**Colab Pro / Google AI Pro?** Gemini is available inside the notebook with no key. Set
+`"llm_provider": "colab", "llm_model": "google/gemini-3.8-flash"` (list names with
+`from google.colab import ai; ai.list_models()`). The transcript text is sent to Google.
+
 **No LLM API budget?** Run the model on the Colab GPU instead. No key needed. Run this cell before `process`
 (again after every reconnect), and use `"llm_provider": "ollama", "llm_model": "qwen3:14b"` in cell 2:
 
