@@ -24,6 +24,7 @@ from config import EXCHANGE, IST
 from manifest import Manifest, fingerprint, read_json, write_csv, write_json
 
 STAGES = ["fetch", "speech", "clock", "screen", "intent", "instrument", "score"]
+SCORING_VERSION = 2  # bump when call linking or scoring logic changes
 
 
 class Video:
@@ -213,6 +214,8 @@ class Video:
                 "review_flag": ";".join(flags), "offset_error_ms": error_ms})
             if self.in_session(c, when):
                 self.attach(positions, c, when)
+                if "sell_read_as_exit" in c["instrument_flags"]:
+                    rows[-1]["review_flag"] = ";".join(filter(None, [rows[-1]["review_flag"], "sell_read_as_exit"]))
 
         results, path = self.score_positions(positions)
         mismatched = {r["call_id"] for r in results if r["price_check"] == "MISMATCH"}
@@ -228,6 +231,17 @@ class Video:
         level = lambda price, points: ({"price": price, "basis": basis(price)} if price else
                                        {"points": points, "basis": c.get("level_basis")} if points else None)
         basis = lambda v: "index" if c["option_type"] and (c.get("level_basis") == "index" or v > 5000) else "premium"
+        horizon = timedelta(minutes=self.cfg.max_hold_min)
+        still_open = lambda p: p["exit_time"] is None and when - p["call_time"] <= horizon
+        if c["intent"] == "ENTRY_SELL":
+            # "sell" on an option he is still holding closes it; it is not a new short
+            held = [p for p in positions if still_open(p) and p["side"] == "BUY"
+                    and all(p["call"][k] == c[k] for k in ("underlying", "strike", "option_type"))]
+            if held:
+                for p in held:
+                    p["exit_time"] = when
+                c["instrument_flags"] = ";".join(filter(None, [c.get("instrument_flags"), "sell_read_as_exit"]))
+                return
         if c["intent"] in intent.ENTRY_INTENTS:
             side = c.get("side") or ("SELL" if c["intent"] == "ENTRY_SELL" else "BUY")
             cond = None
@@ -243,21 +257,21 @@ class Video:
                               "target": level(c.get("target_price"), c.get("target_points")),
                               "updates": [], "exit_time": None, "partial_times": []})
             return
-        horizon = timedelta(minutes=self.cfg.max_hold_min)
-
         def matches(p):
             e = p["call"]
-            return (p["exit_time"] is None and when - p["call_time"] <= horizon
+            return (still_open(p)
                     and c["underlying"] == e["underlying"]
                     and c.get("spoken_strike") in (0, None, e["strike"])
                     and c.get("spoken_option_type") in ("", None, e["option_type"]))
 
+        if c["intent"] == "EXIT":  # closes everything he holds there, so a repeated "exit" changes nothing
+            for p in filter(matches, positions):
+                p["exit_time"] = when
+            return
         p = next((p for p in reversed(positions) if matches(p)), None)
         if p is None:
             return
-        if c["intent"] == "EXIT":
-            p["exit_time"] = when
-        elif c["intent"] == "BOOK_PARTIAL":
+        if c["intent"] == "BOOK_PARTIAL":
             p["partial_times"].append(when.isoformat())
         elif c["intent"] in ("SL_SET", "SL_TRAIL"):
             spec = {"to_cost": True} if c.get("sl_to_cost") else level(c.get("sl_price"), c.get("sl_points"))
@@ -325,7 +339,7 @@ class Video:
             "screen": [c.header_step_s],
             "intent": [c.llm_provider, c.llm_model, c.llm_num_ctx, intent.SYSTEM],
             "instrument": [c.data_provider, c.merge_window_s],
-            "score": [self.meta["trade_date"], c.reaction_delay_s, c.slippage_points, c.slippage_pct,
+            "score": [SCORING_VERSION, self.meta["trade_date"], c.reaction_delay_s, c.slippage_points, c.slippage_pct,
                       c.max_hold_min, c.max_gap_min, c.breakeven_pct, c.default_sl_pct, c.default_target_pct,
                       c.price_check_tol_pct, c.review_confidence, config.SESSIONS, sorted(config.HOLIDAYS)],
         }

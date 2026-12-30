@@ -290,3 +290,27 @@ def test_whisper_gets_samples_not_a_path(tmp_path, monkeypatch):
     monkeypatch.setattr(speech, "_model", lambda cfg: Fake())
     words, info = speech.transcribe(config.Config(), str(wav), "v", 0)
     assert words.empty and info["speech_s"] == 2.0
+
+
+def test_repeated_exit_closes_once_and_sell_of_a_held_option_is_an_exit():
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    import config
+    import run
+
+    video, positions = SimpleNamespace(cfg=config.Config()), []
+    t0 = datetime(2026, 12, 29, 9, 23, tzinfo=config.IST)
+
+    def say(minute, kind, side=""):
+        call = {"intent": kind, "side": side, "underlying": "NIFTY", "strike": 25350, "option_type": "PE",
+                "instrument_flags": ""}
+        run.Video.attach(video, positions, call, t0 + timedelta(minutes=minute))
+        return call
+
+    say(0, "ENTRY_BUY", "BUY")
+    assert "sell_read_as_exit" in say(1, "ENTRY_SELL", "SELL")["instrument_flags"]
+    say(4, "ENTRY_BUY", "BUY")
+    for minute in (6, 7, 8):
+        say(minute, "EXIT")
+    assert [p["exit_time"].minute for p in positions] == [24, 29]
