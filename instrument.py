@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date
 
 import pandas as pd
@@ -118,11 +119,16 @@ def _borrow(panes: list[dict]) -> list[dict]:
 
 def screen_timeline(frames, box) -> pd.DataFrame:
     """OCR the header strip of every sampled frame: one row per (time, pane)."""
-    rows = []
+    rows, read, done = [], ocr_clock.CachedReader(), 0
+    started = time.time()
     for t, img in frames:
         part = ocr_clock.crop(img, box)
-        panes = parse_panes(ocr_clock.ocr(part, side=1920), part.shape[1])
+        panes = parse_panes(read(part), part.shape[1])
         rows += [{"media_ms": t, "pane": i, **pane} for i, pane in enumerate(panes)]
+        done += 1
+        if done % 300 == 0:
+            print(f"  screen: {done} frames, {(time.time() - started) / done:.2f}s each, "
+                  f"{read.reused / max(read.reused + read.reads, 1):.0%} of boxes reused", flush=True)
     return pd.DataFrame(rows)
 
 

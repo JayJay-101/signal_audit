@@ -50,6 +50,45 @@ def grab(video_path: str, t_ms: float):
     return img
 
 
+class CachedReader:
+    """OCR for a sequence of similar frames. Finding text boxes is cheap; recognising them is ~85% of the
+    cost, so a box is re-read only when its pixels change. Same output shape as ocr()."""
+    CHANGED_PIXELS = 0.004  # share of a box's pixels that must differ; one digit is several percent
+
+    def __init__(self, side: int = 1920):
+        self.side, self.previous, self.reads, self.reused = side, [], 0, 0
+
+    def __call__(self, img):
+        engine = _engine(self.side)
+        found = engine(img, use_det=True, use_cls=False, use_rec=False)
+        current, items = [], []
+        for box in (found.boxes if found is not None and found.boxes is not None else []):
+            xs, ys = [p[0] for p in box], [p[1] for p in box]
+            rect = (max(int(min(xs)), 0), max(int(min(ys)), 0), int(max(xs)), int(max(ys)))
+            text = None
+            for old_rect, patch, old_text in self.previous:
+                if max(abs(a - b) for a, b in zip(rect, old_rect)) <= 3:
+                    # compare over the OLD rectangle, so 1-2 px detector jitter is not seen as a change
+                    now = img[old_rect[1]:old_rect[3], old_rect[0]:old_rect[2]]
+                    if now.shape == patch.shape and np.mean(cv2.absdiff(now, patch).max(axis=2) > 60) < self.CHANGED_PIXELS:
+                        rect, text, keep = old_rect, old_text, patch
+                        self.reused += 1
+                        break
+            if text is None:
+                keep = img[rect[1]:rect[3], rect[0]:rect[2]].copy()
+                if not keep.size:
+                    continue
+                out = engine(keep, use_det=False, use_cls=False, use_rec=True)
+                sure = out is not None and out.txts and out.scores[0] >= 0.5
+                text = out.txts[0] if sure else ""
+                self.reads += 1
+            current.append((rect, keep, text))
+            if text:
+                items.append((text, rect))
+        self.previous = current
+        return sorted(items, key=lambda it: (it[1][1] // 12, it[1][0]))
+
+
 def iter_frames(video_path: str, start_ms: int, end_ms: int, step_s: float, width: int, height: int):
     """(media_ms, frame) every step_s from a single decode pass. Frames live in memory only.
     fps=30 first keeps n*step_s equal to media time; picking by grid slot cannot accumulate drift."""

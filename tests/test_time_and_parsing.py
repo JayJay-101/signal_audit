@@ -361,3 +361,31 @@ def test_colab_model_reply_is_cleaned_and_bad_intents_retried(monkeypatch):
     got = intent.parse_reply(intent._colab(config.Config(llm_provider="colab"), "x"))[0]
     assert (got["utterance_id"], got["entry_price"], got["strike"], got["option_type"]) == (3, 72.0, 0, "")
     assert not replies
+
+
+def test_cached_reader_reuses_unchanged_text_and_catches_a_one_digit_change():
+    import cv2
+    import numpy as np
+    from matplotlib import font_manager
+    from PIL import Image, ImageDraw, ImageFont
+
+    from ocr_clock import CachedReader
+
+    font = ImageFont.truetype(font_manager.findfont("DejaVu Sans"), 15)
+
+    def frame(price, noise=0):
+        img = Image.new("RGB", (900, 90), "white")
+        d = ImageDraw.Draw(img)
+        d.text((20, 15), "NIFTY 29 Dec 25350 Put · NSE", font=font, fill="black")
+        d.text((20, 45), f"C{price} +1.70", font=font, fill="black")
+        a = np.array(img)[:, :, ::-1].astype(int)
+        a += np.random.default_rng(noise).integers(-6, 7, a.shape)  # compression noise
+        return np.clip(a, 0, 255).astype(np.uint8)
+
+    read = CachedReader()
+    text = lambda img: " ".join(t for t, _ in read(img))
+    assert "28.75" in text(frame("28.75"))
+    before = read.reads
+    assert "28.75" in text(frame("28.75", noise=1)) and read.reads == before
+    assert "28.76" in text(frame("28.76", noise=2))
+    assert "28.16" in text(frame("28.16", noise=3))
