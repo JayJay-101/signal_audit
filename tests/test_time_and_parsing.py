@@ -314,3 +314,33 @@ def test_repeated_exit_closes_once_and_sell_of_a_held_option_is_an_exit():
     for minute in (6, 7, 8):
         say(minute, "EXIT")
     assert [p["exit_time"].minute for p in positions] == [24, 29]
+
+
+def test_one_trade_at_a_time_and_no_short_selling():
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    import config
+    import run
+
+    video, positions = SimpleNamespace(cfg=config.Config()), []
+    t0 = datetime(2026, 12, 29, 9, 23, tzinfo=config.IST)
+
+    def say(minute, kind, side, option):
+        call = {"intent": kind, "side": side, "underlying": "NIFTY", "strike": 25350, "option_type": option,
+                "instrument_flags": ""}
+        run.Video.attach(video, positions, call, t0 + timedelta(minutes=minute))
+        return call["instrument_flags"]
+
+    say(0, "ENTRY_BUY", "BUY", "PE")
+    assert "repeat_of_open_trade" in say(1, "ENTRY_BUY", "BUY", "PE")
+    assert "sell_ignored_buy_only" in say(2, "ENTRY_SELL", "SELL", "CE")
+    say(5, "ENTRY_BUY", "BUY", "CE")
+    assert [(p["option_type"], p["exit_time"] and p["exit_time"].minute) for p in positions] == [("PE", 28), ("CE", None)]
+
+
+def test_model_output_is_tidied():
+    base = {"spoken_strike": 25350, "level_basis": "unknown"}
+    out = intent.tidy([{**base, "intent": "ENTRY_BUY", "entry_price": 25350}, {**base, "intent": "SL_SET"},
+                       {**base, "intent": "TARGET_SET", "target_price": 0}, {**base, "intent": "EXIT"}])
+    assert [(c["intent"], c.get("entry_price", 0)) for c in out] == [("ENTRY_BUY", 0), ("EXIT", 0)]

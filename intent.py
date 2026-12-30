@@ -31,6 +31,11 @@ EXIT, BOOK_PARTIAL, SL_SET, SL_TRAIL, TARGET_SET: management of an open trade.
 COMMENTARY: everything else, including hindsight ("maine bola tha buy"), teaching, hypotheticals, and reading button or indicator labels aloud. Omit commentary unless it is borderline.
 
 Rules:
+- COMMENTARY also covers: setting up or explaining charts and indicators ("add the call chart"), general method or
+  discipline advice, reporting points already made, reading out moving prices, an indicator showing "sell" or "buy",
+  praising screenshots, and analogies. An ENTRY needs him telling viewers to take a particular trade now or at a level.
+- A stop loss or target said with an entry goes inside that entry item. Never output SL/TARGET items without a number.
+- A strike (e.g. 25350 or "350 call") is not a price: never put it in entry_price, sl_price or target_price.
 - quote: copy the exact consecutive transcript words that complete the instruction (the listener can act once they end).
 - Numbers: 0 means not stated. entry_price/sl_price/target_price are absolute levels; sl_points/target_points are distances ("10 point ka SL").
 - level_basis: "index" if the levels are index spot levels, "premium" if option premium.
@@ -90,11 +95,15 @@ def _prompt(chunk, ids, screen_label) -> str:
     return "\n".join(lines)
 
 
+def system_prompt(cfg: Config) -> str:
+    return SYSTEM + (f"\nAbout this speaker: {cfg.channel_notes}" if cfg.channel_notes else "")
+
+
 def _anthropic(cfg: Config, prompt: str) -> str:
     import anthropic
     client = anthropic.Anthropic(api_key=get_secret("ANTHROPIC_API_KEY"), max_retries=4)
     with client.beta.messages.stream(
-            model=cfg.llm_model, max_tokens=32000, system=SYSTEM,
+            model=cfg.llm_model, max_tokens=32000, system=system_prompt(cfg),
             messages=[{"role": "user", "content": prompt}],
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": _schema()}}) as stream:
@@ -109,7 +118,7 @@ def _openai(cfg: Config, prompt: str) -> str:
     client = OpenAI(api_key=get_secret("OPENAI_API_KEY"), base_url=cfg.llm_base_url or None, max_retries=4)
     resp = client.chat.completions.create(
         model=cfg.llm_model,
-        messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+        messages=[{"role": "system", "content": system_prompt(cfg)}, {"role": "user", "content": prompt}],
         response_format={"type": "json_schema",
                          "json_schema": {"name": "calls", "strict": True, "schema": _schema()}})
     if resp.choices[0].finish_reason != "stop":
@@ -123,9 +132,9 @@ def _ollama_url(cfg: Config, path: str) -> str:
 
 def _ollama(cfg: Config, prompt: str) -> str:
     resp = requests.post(_ollama_url(cfg, "/api/chat"), timeout=900, json={
-        "model": cfg.llm_model, "stream": False, "think": False, "format": _schema(),
+        "model": cfg.llm_model, "stream": False, "think": cfg.llm_think, "format": _schema(),
         "options": {"temperature": 0, "seed": 7, "num_ctx": cfg.llm_num_ctx},
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]})
+        "messages": [{"role": "system", "content": system_prompt(cfg)}, {"role": "user", "content": prompt}]})
     if resp.status_code != 200:
         raise RuntimeError(f"ollama {resp.status_code}: {resp.text[:300]}")
     body = resp.json()
@@ -170,6 +179,9 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
         for r in seen[seen.media_ms == seen.media_ms.iloc[-1]].itertuples():
             label = " ".join(str(x) for x in (r.underlying, "" if pd.isna(r.strike) else int(r.strike),
                                                r.option_type if isinstance(r.option_type, str) else "") if x != "")
+            price = getattr(r, "chart_price", None)
+            if price is not None and not pd.isna(price):
+                label += f" @{price:g}"
             if label not in labels:
                 labels.append(label)
         return " | ".join(labels)
@@ -183,7 +195,7 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
             prompt = _prompt(chunk, ids, screen_label)
             call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama}[cfg.llm_provider]
             # keyed by model and instructions too, so switching models never reuses another model's reply
-            key = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(SYSTEM)}\n{prompt}"
+            key = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(system_prompt(cfg), cfg.llm_think)}\n{prompt}"
             raw[key] = cached.get(key) or call(cfg, prompt)
             items = json.loads(raw[key])["calls"]
         for item in items:
@@ -197,7 +209,25 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
                 "spoken_strike": item.get("strike", 0), "spoken_option_type": item.get("option_type", "")}
     if cfg.llm_provider == "ollama" and raw:  # free the GPU for the next video's transcription
         requests.post(_ollama_url(cfg, "/api/generate"), json={"model": cfg.llm_model, "keep_alive": 0}, timeout=60)
-    return sorted(found.values(), key=lambda c: c["media_end_ms"]), raw
+    return tidy(sorted(found.values(), key=lambda c: c["media_end_ms"])), raw
+
+
+def tidy(calls: list[dict]) -> list[dict]:
+    """Deterministic clean-up of model output: empty level rows carry nothing; a strike is not a price."""
+    out = []
+    for c in calls:
+        c = dict(c)
+        strike = int(c.get("spoken_strike") or 0)
+        for key in ("entry_price", "sl_price", "target_price"):
+            price = c.get(key) or 0
+            if price and price >= 5000 and c.get("level_basis") != "index" and (not strike or price == strike):
+                c[key] = 0
+        if c["intent"] in ("SL_SET", "SL_TRAIL") and not (c.get("sl_price") or c.get("sl_points") or c.get("sl_to_cost")):
+            continue
+        if c["intent"] == "TARGET_SET" and not (c.get("target_price") or c.get("target_points")):
+            continue
+        out.append(c)
+    return out
 
 
 def call_id(video_id: str, call: dict) -> str:

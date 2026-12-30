@@ -24,7 +24,7 @@ from config import EXCHANGE, IST
 from manifest import Manifest, fingerprint, read_json, write_csv, write_json
 
 STAGES = ["fetch", "speech", "clock", "screen", "intent", "instrument", "score"]
-SCORING_VERSION = 2  # bump when call linking or scoring logic changes
+SCORING_VERSION = 3  # bump when call linking or scoring logic changes
 
 
 class Video:
@@ -216,6 +216,9 @@ class Video:
                 self.attach(positions, c, when)
                 if "sell_read_as_exit" in c["instrument_flags"]:
                     rows[-1]["review_flag"] = ";".join(filter(None, [rows[-1]["review_flag"], "sell_read_as_exit"]))
+                for name in ("sell_ignored_buy_only", "repeat_of_open_trade"):
+                    if name in c["instrument_flags"]:
+                        rows[-1]["review_flag"] = ";".join(filter(None, [rows[-1]["review_flag"], name]))
 
         results, path = self.score_positions(positions)
         mismatched = {r["call_id"] for r in results if r["price_check"] == "MISMATCH"}
@@ -242,12 +245,30 @@ class Video:
                     p["exit_time"] = when
                 c["instrument_flags"] = ";".join(filter(None, [c.get("instrument_flags"), "sell_read_as_exit"]))
                 return
+        flag = lambda name: c.__setitem__("instrument_flags",
+                                          ";".join(filter(None, [c.get("instrument_flags"), name])))
         if c["intent"] in intent.ENTRY_INTENTS:
             side = c.get("side") or ("SELL" if c["intent"] == "ENTRY_SELL" else "BUY")
+            if side == "SELL" and not self.cfg.writes_options:
+                flag("sell_ignored_buy_only")
+                return
             cond = None
             if c["intent"] == "CONDITIONAL" and c.get("condition_level"):
                 cond = {"level": c["condition_level"], "basis": basis(c["condition_level"]),
                         "direction": c.get("condition_direction") or ("above" if side == "BUY" else "below")}
+            if self.cfg.one_position:
+                for p in filter(still_open, positions):
+                    same = all(p["call"][k] == c[k] for k in ("underlying", "strike", "option_type"))
+                    recent = when - p["call_time"] <= timedelta(seconds=self.cfg.merge_window_s)
+                    if same and recent and (not p["condition"] or cond):  # said again: keep the first, adopt levels
+                        for kind, spec in (("sl", level(c.get("sl_price"), c.get("sl_points"))),
+                                           ("target", level(c.get("target_price"), c.get("target_points")))):
+                            if spec:
+                                p["updates"].append({"time": when, "kind": kind, **spec})
+                        flag("repeat_of_open_trade")
+                        return
+                    p["exit_time"] = when
+                    p["closed_by"] = "new_entry"
             positions.append({"call": c, "call_time": when, "side": side, "option_type": c["option_type"],
                               "condition": cond,
                               # an index-level entry cannot be filled on the premium series
@@ -316,6 +337,8 @@ class Video:
                 if provider.name == "screen" and "data_gap" in res["flags"]:
                     res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN",
                                **{k: None for k in ("pnl_points", "pnl_pct", "exit_price", "exit_time")})
+                if p.get("closed_by") and res["exit_reason"] == "HIS_EXIT":
+                    res["exit_reason"] = "CLOSED_BY_NEXT_ENTRY"
                 res.update(call_id=c["call_id"], data_source=provider.name, bar_interval="1m",
                            price_check=check, data_note=provider.note,
                            partial_booked_at=";".join(p["partial_times"]))
@@ -337,11 +360,11 @@ class Video:
             "speech": [self.start_ms, self.end_ms, c.whisper_model, c.whisper_beam, c.vad_min_silence_ms],
             "clock": [c.crops, c.clock_dense_s, c.clock_dense_step_s, c.clock_periodic_s],
             "screen": [c.header_step_s],
-            "intent": [c.llm_provider, c.llm_model, c.llm_num_ctx, intent.SYSTEM],
+            "intent": [c.llm_provider, c.llm_model, c.llm_num_ctx, c.llm_think, intent.system_prompt(c)],
             "instrument": [c.data_provider, c.merge_window_s],
             "score": [SCORING_VERSION, self.meta["trade_date"], c.reaction_delay_s, c.slippage_points, c.slippage_pct,
                       c.max_hold_min, c.max_gap_min, c.breakeven_pct, c.default_sl_pct, c.default_target_pct,
-                      c.price_check_tol_pct, c.review_confidence, config.SESSIONS, sorted(config.HOLIDAYS)],
+                      c.price_check_tol_pct, c.review_confidence, c.one_position, c.writes_options, config.SESSIONS, sorted(config.HOLIDAYS)],
         }
         upstream = {"fetch": [], "speech": [], "clock": [], "screen": ["clock"],
                     "intent": ["speech", "screen"], "instrument": ["intent"], "score": ["instrument"]}

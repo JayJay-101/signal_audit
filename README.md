@@ -110,6 +110,8 @@ Or export browser cookies to a file and set `"cookies_file"`.
 
 ## How to read the numbers
 
+* Trade rules (configurable): `one_position` (a new buy closes the open one) and `writes_options: false`
+  ("sell" exits what is held, never opens a short). Tell the model how he trades with `channel_notes`.
 * Several charts side by side (e.g. Call and Put): every header is read. What he says ("call"/"put") picks one.
   If he does not say, the call is flagged `option_type_ambiguous` and scored `NO_DATA`, not guessed.
 * `as_called`: no delay/slippage, his quoted entry/SL/target; without a quoted entry, the open of the

@@ -87,7 +87,7 @@ class CsvProvider(Provider):
 class ScreenProvider(Provider):
     """Prices read off his own charts, for when there is no data API. Real observed prices, but only while
     that chart was on screen, and sampled (default 1 s) so a brief wick can be missed. A minute seen for
-    less than half its samples is left out, so it shows up as a gap rather than a made-up bar."""
+    less than a quarter of its samples is left out, so it shows up as a gap rather than a made-up bar."""
     name = "screen"
     master_backed = False
 
@@ -118,7 +118,7 @@ class ScreenProvider(Provider):
         s = s[(s.price - typical).abs() <= 0.15 * typical]  # single-frame digit misreads
         g = s.groupby(s.ts.dt.floor("min")).price
         df = g.agg(open="first", high="max", low="min", close="last", n="count")
-        df = df[df.n >= 30 / self.cfg.header_step_s].rename_axis("ts").reset_index()
+        df = df[df.n >= 15 / self.cfg.header_step_s].rename_axis("ts").reset_index()
         return normalise(df, day)
 
 

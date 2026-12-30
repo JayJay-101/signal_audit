@@ -59,6 +59,11 @@ class Config:
     llm_model: str = "claude-opus-5-6"  # for ollama e.g. "qwen3:14b"
     llm_base_url: str = ""           # openai-compatible or ollama server
     llm_num_ctx: int = 16384         # ollama context window; its small default would cut prompts
+    llm_think: bool = False          # ollama reasoning mode: slower, may judge better (untested)
+    channel_notes: str = ""          # how this speaker trades, added to the model's instructions
+    # how this channel trades
+    one_position: bool = True        # a new buy closes whatever was open
+    writes_options: bool = False     # False: "sell" never opens a short
     review_confidence: float = 0.7
     merge_window_s: int = 180
     # market data
