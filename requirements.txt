@@ -1,6 +1,8 @@
 yt-dlp[default]>=2026.12.12
 deno                      # JavaScript runtime yt-dlp needs for YouTube
 faster-whisper==1.2.1
+nvidia-cublas-cu12; sys_platform == "linux"    # CUDA 12 libraries Whisper needs on newer Colab images
+nvidia-cudnn-cu12==9.*; sys_platform == "linux"
 rapidocr==3.10.1
 onnxruntime
 opencv-python-headless

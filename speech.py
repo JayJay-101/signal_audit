@@ -1,7 +1,10 @@
 """faster-whisper large-v3 with its built-in Silero VAD. Word times are original-media milliseconds."""
 from __future__ import annotations
 
+import ctypes
 import gc
+import glob
+import importlib.util
 import wave
 
 import numpy as np
@@ -14,9 +17,34 @@ PROMPT = ("Nifty, Bank Nifty, Sensex, call, put, CE, PE, buy, sell, entry, exit,
 _MODEL = None
 
 
+def preload_cuda() -> list[str]:
+    """CTranslate2 needs the CUDA 12 libcublas/libcudnn, which newer Colab images lack. Load the copies from
+    the nvidia-* pip packages up front; changing LD_LIBRARY_PATH inside a running kernel has no effect."""
+    pending = []
+    for package in ("nvidia.cublas", "nvidia.cudnn"):
+        try:
+            spec = importlib.util.find_spec(package)
+        except ModuleNotFoundError:
+            continue
+        for root in spec.submodule_search_locations if spec else []:
+            pending += sorted(glob.glob(f"{root}/lib/lib*.so*"))
+    loaded = []
+    for _ in range(3):  # some libraries depend on ones later in the list
+        for path in list(pending):
+            try:
+                ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                continue
+            pending.remove(path)
+            loaded.append(path)
+    return loaded
+
+
 def _model(cfg: Config):
     global _MODEL
     if _MODEL is None:
+        if cfg.whisper_device == "cuda":
+            preload_cuda()
         from faster_whisper import WhisperModel
         _MODEL = WhisperModel(cfg.whisper_model, device=cfg.whisper_device,
                               compute_type=cfg.whisper_compute)
