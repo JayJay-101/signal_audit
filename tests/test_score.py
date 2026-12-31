@@ -133,3 +133,10 @@ def test_no_session_on_holiday_or_weekend():
     assert config.session(date(2026, 12, 25), "NSE") is None
     assert config.session(date(2026, 12, 27), "BSE") is None
     assert config.session(date(2026, 2, 1), "NSE") is not None
+
+
+def test_target_already_passed_is_not_a_hit():
+    p = pos(quoted_entry=56, sl={"price": 42}, target={"price": 64})
+    late = bars(FLAT, (67.2, 68, 66, 67), FLAT)
+    r = run(p, late)
+    assert (r["outcome"], r["exit_reason"], r["pnl_points"]) == ("NOT_TRIGGERED", "TARGET_PASSED_BEFORE_ENTRY", None)

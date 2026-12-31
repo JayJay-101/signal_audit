@@ -156,6 +156,8 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
             sl_now = l <= sl if d > 0 else h >= sl
         if target is not None and target_basis == "premium":
             if d * (o - target) >= 0 and not (mid_bar_fill and i == entry_i):
+                if first and executable:  # the move was over before a viewer could get in: no trade, no "hit"
+                    return finish("NOT_TRIGGERED", exit_reason="TARGET_PASSED_BEFORE_ENTRY")
                 reason, exit_price, exit_at_open = "TARGET", o - d * slip(o), True
                 break
             tg_now = h >= target if d > 0 else l <= target

@@ -24,7 +24,7 @@ from config import EXCHANGE, IST
 from manifest import Manifest, fingerprint, read_json, write_csv, write_json
 
 STAGES = ["fetch", "speech", "clock", "screen", "intent", "instrument", "score"]
-SCORING_VERSION = 3  # bump when call linking or scoring logic changes
+SCORING_VERSION = 4  # bump when call linking or scoring logic changes
 
 
 class Video:
