@@ -82,5 +82,5 @@ def test_screen_prices_become_bars_and_unseen_minutes_stay_missing():
     provider = marketdata.make_provider(config.Config(data_provider="screen"))
     provider.load(screen, pd.Series(ts))
     bars = provider.bars({"underlying": "NIFTY", "strike": 25350, "option_type": "CE"}, DAY)
-    assert [t.minute for t in bars.ts] == [0, 2]
-    assert bars.high.iloc[0] == 105.9 and bars.open.iloc[0] == 100.0
+    assert len(bars) == 129 and bars.high.max() == 105.9 and bars.open.iloc[0] == 100.0  # 70 CE + 60 - 1 spike
+    assert provider.step == pd.Timedelta(seconds=1)

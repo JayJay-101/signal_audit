@@ -41,6 +41,7 @@ def normalise(df: pd.DataFrame, day: date) -> pd.DataFrame:
 class Provider:
     name = "base"
     master_backed = True
+    step = timedelta(minutes=1)  # bar length
 
     def __init__(self, cfg: Config):
         self.cfg, self.note = cfg, ""
@@ -86,13 +87,14 @@ class CsvProvider(Provider):
 
 class ScreenProvider(Provider):
     """Prices read off his own charts, for when there is no data API. Real observed prices, but only while
-    that chart was on screen, and sampled (default 1 s) so a brief wick can be missed. A minute seen for
-    less than a quarter of its samples is left out, so it shows up as a gap rather than a made-up bar."""
+    that chart was on screen, and sampled (default 1 s) so a brief wick can be missed. One bar per sample:
+    seconds when the chart was not visible simply have no bar."""
     name = "screen"
     master_backed = False
 
     def __init__(self, cfg):
         super().__init__(cfg)
+        self.step = timedelta(seconds=max(cfg.header_step_s, 1))
         self.samples = pd.DataFrame(columns=["ts", "underlying", "strike", "option_type", "price"])
 
     def load(self, screen: pd.DataFrame, times: list) -> None:
@@ -116,9 +118,9 @@ class ScreenProvider(Provider):
         s = s.groupby("ts", as_index=False).price.median().sort_values("ts")  # same chart in two panes
         typical = s.price.rolling(11, center=True, min_periods=1).median()
         s = s[(s.price - typical).abs() <= 0.15 * typical]  # single-frame digit misreads
-        g = s.groupby(s.ts.dt.floor("min")).price
-        df = g.agg(open="first", high="max", low="min", close="last", n="count")
-        df = df[df.n >= 15 / self.cfg.header_step_s].rename_axis("ts").reset_index()
+        price = s.groupby("ts").price.median()  # exact sample times: rounding would shift entries
+        df = pd.DataFrame({"ts": price.index, "open": price.values, "high": price.values,
+                           "low": price.values, "close": price.values})
         return normalise(df, day)
 
 

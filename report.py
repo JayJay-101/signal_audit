@@ -37,7 +37,11 @@ def _stats(g: pd.DataFrame) -> dict:
     gains, losses = pnl[pnl > 0].sum(), -pnl[pnl < 0].sum()
     curve = np.concatenate([[0.0], pnl.cumsum().to_numpy()])
     mean = lambda col: round(float(pd.to_numeric(g[col], errors="coerce").mean()), 3)
+    closed = g.get("exit_reason") == "CLOSED_BY_NEXT_ENTRY"
+    targets = int((g.outcome == "HIT").sum())
     return {"calls": len(g), "decided": len(decided),
+            "target_hit_rate": round(targets / len(decided), 4) if len(decided) else None,
+            "n_closed_by_next_entry": int(closed.sum()),  # exit assumed from the one-trade rule
             "hit_rate": round(decided.outcome.isin(WINS).mean(), 4) if len(decided) else None,
             "target_hits": int((g.outcome == "HIT").sum()), "avg_pnl_pct": round(pnl.mean(), 3) if len(pnl) else None,
             "avg_pnl_points": mean("pnl_points"),

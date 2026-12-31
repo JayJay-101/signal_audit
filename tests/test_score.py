@@ -140,3 +140,15 @@ def test_target_already_passed_is_not_a_hit():
     late = bars(FLAT, (67.2, 68, 66, 67), FLAT)
     r = run(p, late)
     assert (r["outcome"], r["exit_reason"], r["pnl_points"]) == ("NOT_TRIGGERED", "TARGET_PASSED_BEFORE_ENTRY", None)
+
+
+def test_second_bars_enter_right_after_the_call_and_ignore_earlier_touches():
+    sec = lambda s, price: (T0 + timedelta(seconds=s), price, price, price, price)
+    ticks = [sec(0, 56.0)] + [sec(s, 67.0) for s in range(1, 21)] + [sec(24, 56.5)] + [sec(s, 60.0) for s in range(25, 40)] \
+        + [sec(50, 64.9)]
+    cfg = config.Config(reaction_delay_s=3, slippage_points=0)
+    p = pos(quoted_entry=56, sl={"price": 42}, target={"price": 64})
+    r = simulate(p, ticks, {}, SESSION, cfg, "executable", timedelta(seconds=1))
+    assert (r["entry_price"], r["exit_price"], r["outcome"]) == (56.5, 64.9, "HIT")
+    called = simulate(p, ticks, {}, SESSION, cfg, "as_called", timedelta(seconds=1))
+    assert called["outcome"] == "NOT_TRIGGERED"  # 56.0 traded before the call ended; 56.0 never traded after

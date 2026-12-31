@@ -1,4 +1,4 @@
-"""Pure scoring on 1-minute bars. No I/O, no lookahead.
+"""Pure scoring on price bars (1-minute from data APIs, 1-second from the screen). No I/O, no lookahead.
 
 A bar is stamped with its START time. "As executable": a decision at time T is acted on at the OPEN of
 the first bar that starts strictly after T + reaction delay. "As called": no delay or slippage, his
@@ -43,7 +43,8 @@ def _level(spec: dict | None, entry: float, toward: int) -> tuple[float | None, 
     return None, "premium"
 
 
-def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, view: str = "executable") -> dict:
+def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, view: str = "executable",
+             step: timedelta = MINUTE) -> dict:
     """bars: [(start, o, h, l, c)] for the traded instrument. index: {start: (o,h,l,c)}."""
     out = _blank(view)
     flags: list[str] = []
@@ -58,7 +59,7 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
 
     def due(t: datetime, bar_start: datetime) -> bool:
         # executable: strictly before the bar opens. as-called: the minute he spoke counts.
-        return t + delay < bar_start if executable else t < bar_start + MINUTE
+        return t + delay < bar_start if executable else t < bar_start + step
 
     def slip(price: float) -> float:
         return max(cfg.slippage_points, price * cfg.slippage_pct / 100) if executable else 0.0
@@ -85,6 +86,8 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
             t, o, h, l, c = bars[i]
             if t >= trigger_deadline or (exit_time and due(exit_time, t)):
                 break
+            if t < pos["call_time"]:
+                continue  # a price that traded before he finished speaking cannot fill his order
             if cond and cond.get("basis") == "index":
                 if t not in index:
                     continue
@@ -218,7 +221,7 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
 
     pct = lambda x: round(100 * x / entry, 3) if entry else None
     out.update(entry_time=entry_time, entry_price=round(entry, 2),
-               exit_time=exit_bar_time if (exit_at_open or intrabar) else exit_bar_time + MINUTE,
+               exit_time=exit_bar_time if (exit_at_open or intrabar) else exit_bar_time + step,
                exit_reason=reason, mfe_points=round(mfe, 2), mfe_pct=pct(mfe), secs_to_mfe=t_mfe,
                mae_points=round(mae, 2), mae_pct=pct(mae), secs_to_mae=t_mae, max_drawdown_pct=pct(drawdown),
                sl_hit=reason == "SL", sl_hit_time=exit_bar_time if reason == "SL" else None,
@@ -226,7 +229,9 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
 
     by_time = {b[0]: b for b in bars}
     for n in HORIZONS:
-        t = entry_time + (n - 1) * MINUTE
+        t = entry_time + n * MINUTE - step  # last bar inside the first n minutes
+        if t not in by_time:  # tolerate a few unseen seconds
+            t = next((t - i * step for i in range(1, 6) if step < MINUTE and t - i * step in by_time), t)
         if t in by_time:
             out[f"move_{n}m"] = round(d * (by_time[t][4] - entry), 2)
         if t in index and entry_time in index:
@@ -248,20 +253,21 @@ def simulate(pos: dict, bars: list, index: dict, session: tuple, cfg: Config, vi
     return finish(outcome, exit_price=round(exit_price, 2), pnl_points=round(pnl, 2), pnl_pct=pct(pnl))
 
 
-def score_call(pos: dict, bars: pd.DataFrame, index_bars: pd.DataFrame, session: tuple, cfg: Config) -> list[dict]:
+def score_call(pos: dict, bars: pd.DataFrame, index_bars: pd.DataFrame, session: tuple, cfg: Config,
+               step: timedelta = MINUTE) -> list[dict]:
     """Both views, plus default SL/target columns when he gave neither."""
     rows = [tuple([r.ts.to_pydatetime(), r.open, r.high, r.low, r.close]) for r in bars.itertuples()]
     index = {r.ts.to_pydatetime(): (r.open, r.high, r.low, r.close) for r in index_bars.itertuples()}
     results = []
     for view in ("as_called", "executable"):
-        res = simulate(pos, rows, index, session, cfg, view)
+        res = simulate(pos, rows, index, session, cfg, view, step)
         no_levels = not pos.get("sl") and not pos.get("target") and not pos.get("updates")
         if no_levels and res["entry_price"]:
             d = 1 if pos["side"] == "BUY" else -1
             entry = res["entry_price"]
             sl = round(entry * (1 - d * cfg.default_sl_pct / 100), 2)
             tg = round(entry * (1 + d * cfg.default_target_pct / 100), 2)
-            alt = simulate({**pos, "sl": {"price": sl}, "target": {"price": tg}}, rows, index, session, cfg, view)
+            alt = simulate({**pos, "sl": {"price": sl}, "target": {"price": tg}}, rows, index, session, cfg, view, step)
             res.update(default_sl=sl, default_target=tg, default_outcome=alt["outcome"],
                        default_pnl_points=alt["pnl_points"], default_pnl_pct=alt["pnl_pct"])
         results.append(res)

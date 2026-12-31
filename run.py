@@ -24,7 +24,7 @@ from config import EXCHANGE, IST
 from manifest import Manifest, fingerprint, read_json, write_csv, write_json
 
 STAGES = ["fetch", "speech", "clock", "screen", "intent", "instrument", "score"]
-SCORING_VERSION = 4  # bump when call linking or scoring logic changes
+SCORING_VERSION = 5  # bump when call linking or scoring logic changes
 
 
 class Video:
@@ -345,13 +345,14 @@ class Video:
             hours = config.session(self.trade_date, EXCHANGE[u], inst["expiry"])
             if provider.name == "screen":
                 check = "UNVERIFIED"  # it would only be compared with itself
-            for res in score.score_call(p, bars, index_bars, hours, cfg):
+            for res in score.score_call(p, bars, index_bars, hours, cfg, provider.step):
                 if provider.name == "screen" and "data_gap" in res["flags"]:
                     res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN",
                                **{k: None for k in ("pnl_points", "pnl_pct", "exit_price", "exit_time")})
                 if p.get("closed_by") and res["exit_reason"] == "HIS_EXIT":
                     res["exit_reason"] = "CLOSED_BY_NEXT_ENTRY"
-                res.update(call_id=c["call_id"], data_source=provider.name, bar_interval="1m",
+                res.update(call_id=c["call_id"], data_source=provider.name,
+                           bar_interval="1m" if provider.step == timedelta(minutes=1) else f"{provider.step.seconds}s",
                            price_check=check, data_note=provider.note,
                            partial_booked_at=";".join(p["partial_times"]))
                 for key in ("entry_time", "exit_time", "sl_hit_time"):

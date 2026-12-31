@@ -64,8 +64,8 @@ subprocess.Popen(['ollama', 'serve'], stdout=subprocess.DEVNULL, stderr=subproce
 ```
 
 **No data API at all?** Set `"data_provider": "screen"`: prices are taken from his own charts, read every
-second. A call is scored only if that chart stayed visible from entry to exit; otherwise it is `NO_DATA`.
-Highs and lows are from 1-second samples, so a brief wick can be missed.
+second and scored as 1-second bars. If the chart is off screen for over a minute during a trade, it is
+`NO_DATA`. A move shorter than the sampling interval can be missed.
 
 **No market data yet?** Set `"data_provider": "csv"` and skip cell 4. Calls, times and instruments are still
 extracted, so the Phase 2 check works; every row in `results.csv` is `NO_DATA`. Once you have data, change the
