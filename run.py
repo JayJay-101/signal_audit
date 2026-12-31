@@ -20,11 +20,12 @@ import ocr_clock
 import report
 import score
 import speech
+import zones
 from config import EXCHANGE, IST
 from manifest import Manifest, fingerprint, read_json, write_csv, write_json
 
 STAGES = ["fetch", "speech", "clock", "screen", "intent", "instrument", "score"]
-SCORING_VERSION = 5  # bump when call linking or scoring logic changes
+SCORING_VERSION = 6  # bump when call linking or scoring logic changes
 
 
 class Video:
@@ -270,17 +271,21 @@ class Video:
                         "direction": c.get("condition_direction") or ("above" if side == "BUY" else "below")}
             if self.cfg.one_position:
                 for p in filter(still_open, positions):
-                    same = all(p["call"][k] == c[k] for k in ("underlying", "strike", "option_type"))
+                    known = bool(c["option_type"])
+                    same = all(not known or p["call"][k] == c[k] for k in ("underlying", "strike", "option_type"))
                     recent = when - p["call_time"] <= timedelta(seconds=self.cfg.merge_window_s)
-                    if same and recent and (not p["condition"] or cond):  # said again: keep the first, adopt levels
+                    same_box = bool(cond and p["condition"]
+                                    and abs(cond["level"] - p["condition"]["level"]) <= 0.05 * cond["level"])
+                    if same and (same_box or (known and recent and (not p["condition"] or cond))):  # said again: keep the first, adopt levels
                         for kind, spec in (("sl", level(c.get("sl_price"), c.get("sl_points"))),
                                            ("target", level(c.get("target_price"), c.get("target_points")))):
                             if spec:
                                 p["updates"].append({"time": when, "kind": kind, **spec})
                         flag("repeat_of_open_trade")
                         return
-                    p["exit_time"] = when
-                    p["closed_by"] = "new_entry"
+                    if known:
+                        p["exit_time"] = when
+                        p["closed_by"] = "new_entry"
             positions.append({"call": c, "call_time": when, "side": side, "option_type": c["option_type"],
                               "condition": cond,
                               # an index-level entry cannot be filled on the premium series
@@ -420,6 +425,78 @@ class Video:
             "clock_read_rate": clock.get("read_rate"), "market_open_day": config.is_trading_day(self.trade_date)})
 
 
+def score_zones(cfg, args):
+    """Trade the buy zones drawn on screen. Needs a finished `process` run for the same video and slice."""
+    v = Video(cfg, args)
+    for need in ("clock.json", "screen.csv", "crops.json"):
+        if not (v.dir / need).exists():
+            raise SystemExit(f"run `process` first: {need} is missing in {v.dir}")
+    events_path = v.dir / "zones.csv"
+    debug = v.dir / "zones_debug"
+    if not events_path.exists() or args.force == "all":
+        video = v.media()["video"]
+        media = fetch.probe_media(video)
+        debug.mkdir(exist_ok=True)
+        frames = ocr_clock.iter_frames(video, v.start_ms, v.end_ms, 5.0, media["width"], media["height"])
+        write_csv(events_path, zones.timeline(frames, read_json(v.dir / "crops.json")["header"], debug))
+    events = pd.read_csv(events_path)
+
+    provider = marketdata.ScreenProvider(cfg)
+    screen = v.screen()
+    provider.load(screen, pd.Series([v.ist(int(t)) for t in screen.media_ms]))
+    strict = dc.replace(cfg, max_gap_min=1.0)
+    rows, taken = [], []  # taken = (entry, exit) of trades already open
+    for n, z in enumerate(events.itertuples()):
+        later = events.iloc[n + 1:]
+        later = later[(later.underlying == z.underlying) & (later.strike == z.strike)
+                      & (later.option_type == z.option_type)]
+        replaced_at = v.ist(int(later.media_ms.iloc[0])) if len(later) else None
+        when = v.ist(int(z.media_ms))
+        inst = {"underlying": z.underlying, "strike": int(z.strike), "option_type": z.option_type, "expiry": None}
+        bars = provider.bars(inst, v.trade_date)
+        hours = config.session(v.trade_date, EXCHANGE[z.underlying], v.trade_date)
+        before = bars[(bars.ts <= when) & (bars.ts >= when - timedelta(seconds=30))] if len(bars) else bars
+        row = {"video_time": f"{z.media_ms // 60000}:{z.media_ms // 1000 % 60:02d}", "time_ist": when.strftime("%H:%M:%S"),
+               "strike": int(z.strike), "type": z.option_type, "zone_top": z.top, "zone_bottom": z.bottom,
+               "stop": z.stop, "target": z.target}
+        if not hours or not hours[0] <= when < hours[1]:
+            row["outcome"] = "OUTSIDE_SESSION"
+        elif not len(before):
+            row["outcome"] = "NO_DATA"
+        elif before.close.iloc[-1] < z.bottom:
+            row["outcome"] = "SKIPPED_PRICE_BELOW_ZONE"
+        else:
+            position = {"call_time": when, "side": "BUY", "option_type": z.option_type, "quoted_entry": None,
+                        "condition": {"level": z.top, "direction": "below", "basis": "premium"},
+                        "sl": {"price": z.stop} if z.stop == z.stop and z.stop < z.bottom else None,
+                        "target": {"price": z.target} if z.target == z.target else None,
+                        "updates": [], "exit_time": None}
+            res = score.score_call(position, bars, marketdata.empty(), hours, strict, provider.step)[-1]
+            entry = res["entry_time"]
+            blank = {"entry_price": None, "exit_price": None, "pnl_points": None, "mfe_points": None,
+                     "mae_points": None}
+            if entry and replaced_at and entry > replaced_at:  # he had redrawn the box before price got there
+                res.update(outcome="NOT_TRIGGERED", exit_reason="ZONE_REPLACED", **blank)
+            elif entry and any(a <= entry < b for a, b in taken):
+                res.update(outcome="SKIPPED_TRADE_OPEN", exit_reason=None, **blank)
+            elif "data_gap" in res["flags"]:
+                res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN", pnl_points=None, exit_price=None)
+            elif entry and res["exit_time"]:
+                taken.append((entry, res["exit_time"]))
+            row.update({k: res[k] for k in ("outcome", "exit_reason", "entry_price", "exit_price", "pnl_points",
+                                              "mfe_points", "mae_points")})
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    out = Path(cfg.output_dir) / v.scope
+    write_csv(out / "zone_results.csv", table)
+    print(table.to_string(index=False) if len(table) else "no zones found")
+    done = table[table.outcome.isin(report.DECIDED)] if len(table) else table
+    if len(done):
+        print(f"\nzone trades with a result: {len(done)}, profitable: {(done.pnl_points > 0).sum()}, "
+              f"target hit: {(done.outcome == 'HIT').sum()}, total points: {done.pnl_points.sum():.2f}")
+    print(f"saved {out / 'zone_results.csv'}; check the marked frames in {debug}")
+
+
 def probe(cfg, args):
     """Show what OCR sees on real frames, per resolution, before trusting any crop."""
     out = Path(cfg.work_dir) / "probe"
@@ -478,7 +555,7 @@ def check_data(cfg, args):
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", choices=["process", "probe", "check-data", "list-streams", "gate-sample",
+    ap.add_argument("command", choices=["process", "zones", "probe", "check-data", "list-streams", "gate-sample",
                                         "gate-eval", "plot", "report"])
     ap.add_argument("--config")
     ap.add_argument("--url")
@@ -507,6 +584,8 @@ def main(argv=None):
     cfg = config.load(args.config)
     if args.command == "process":
         Video(cfg, args).process()
+    elif args.command == "zones":
+        score_zones(cfg, args)
     elif args.command == "probe":
         probe(cfg, args)
     elif args.command == "check-data":

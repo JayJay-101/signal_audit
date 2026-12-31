@@ -112,6 +112,16 @@ go('process', '--video-file', '/content/drive/MyDrive/yt_calls/in/v.mp4', '--vid
 ```
 Or export browser cookies to a file and set `"cookies_file"`.
 
+## Drawn buy zones (separate from spoken calls)
+
+```python
+run.main(['zones', '--config', 'config.json', '--url', URL, '--start-min', '10', '--duration-min', '120'])
+```
+Needs a finished `process` run for the same slice. Reads the teal boxes, the black line under them (stop) and
+the next level label above (target), and trades a box only when price comes into it after it is on screen.
+Writes `zone_results.csv`, plus marked frames in `work/<id>/<slice>/zones_debug/` so you can check what it read.
+`--force all` re-reads the video.
+
 ## How to read the numbers
 
 * Trade rules (configurable): `one_position` (a new buy closes the open one) and `writes_options: false`

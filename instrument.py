@@ -93,7 +93,7 @@ def parse_panes(items, width: int) -> list[dict]:
                   and top - 0.6 * height <= (it[1][1] + it[1][3]) / 2 <= top + 4.5 * height]
         column.sort(key=lambda it: (round((it[1][1] - top) / max(height, 1)), it[1][0]))
         text = " ".join(t for t, _ in column)
-        pane = {"header_text": text, **parse_header(text)}
+        pane = {"header_text": text, **parse_header(text), "left": round(left / width, 4)}
         pane["quote_price"] = quote_price(column)  # always live; the OHLC line can show a hovered candle
         if pane["chart_price"] is None:
             pane["chart_price"] = pane["quote_price"]
