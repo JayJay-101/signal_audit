@@ -431,3 +431,10 @@ class FakeReader:
 
     def __call__(self, img):
         return []
+
+
+def test_without_prefilter_every_line_is_classified():
+    utts = [{"id": i, "text": "range 95 85 ka hai" if i % 3 else "buy karo"} for i in range(130)]
+    classified = lambda **kw: sorted(i for _, ids in intent.chunks(utts, core=60, **kw) for i in ids)
+    assert classified(prefilter=False) == list(range(130))
+    assert len(classified()) == 44

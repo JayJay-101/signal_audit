@@ -35,13 +35,18 @@ Rules:
 - COMMENTARY also covers: setting up or explaining charts and indicators ("add the call chart"), general method or
   discipline advice, reporting points already made, reading out moving prices, an indicator showing "sell" or "buy",
   praising screenshots, and analogies. An ENTRY needs him telling viewers to take a particular trade now or at a level.
-- A stop loss or target said with an entry goes inside that entry item. Never output SL/TARGET items without a number.
+- A buying zone, buying range or resting bid ("buy between X and Y", "bid at X") IS an instruction to enter:
+  CONDITIONAL, side BUY, condition_direction "below", condition_level = the upper end of the zone, with its
+  stop loss and target. Saying where viewers should buy is a call, even without the word "now".
+- A stop loss or target said with an entry, or in the lines just after it, goes inside that entry item; if several
+  targets are given, target_price is the first. Never output SL/TARGET items without a number.
+- option_type: take it from the sentence, or from what he recently said about which side he is trading.
 - A strike (e.g. 25350 or "350 call") is not a price: never put it in entry_price, sl_price or target_price.
 - quote: copy the exact consecutive transcript words that complete the instruction (the listener can act once they end).
 - Numbers: 0 means not stated. entry_price/sl_price/target_price are absolute levels; sl_points/target_points are distances ("10 point ka SL").
 - level_basis: "index" if the levels are index spot levels, "premium" if option premium.
 - sl_to_cost: true for "SL cost pe / cost to cost".
-- underlying/strike/option_type: only what the speech says; leave empty/0 otherwise. The screen label is given for context only.
+- underlying/strike: only what the speech says; leave empty/0 otherwise. The screen label is given for context only.
 - side: BUY or SELL for entries, otherwise empty.
 - Do not drop or change a call because of what is said later; abandoned calls still count.
 - is_repeat: true if this restates an instruction already given shortly before.
@@ -79,9 +84,10 @@ def utterances(words: pd.DataFrame, gap_ms: int = 700, max_ms: int = 12_000) -> 
             for i, u in enumerate(out)]
 
 
-def chunks(utts: list[dict], core: int = 40, context: int = 8):
-    """(context+core+context, ids to classify); only chunks containing a keyword hit are sent."""
-    hits = [u["id"] for u in utts if KEYWORDS.search(u["text"])]
+def chunks(utts: list[dict], core: int = 40, context: int = 8, prefilter: bool = True):
+    """(context+core+context, ids to classify). With the prefilter only keyword lines are classified,
+    which saves a weak or paid model work but loses calls phrased without those words."""
+    hits = [u["id"] for u in utts if not prefilter or KEYWORDS.search(u["text"])]
     i = 0
     while i < len(hits):
         first = hits[i]
@@ -227,7 +233,8 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
 
     utts, found, raw = utterances(words), {}, {}
     # small local models do better on shorter chunks
-    for chunk, ids in chunks(utts, core=20 if cfg.llm_provider == "ollama" else 40):
+    small = cfg.llm_provider in ("ollama", "keyword")
+    for chunk, ids in chunks(utts, core=20 if small else 60, prefilter=small or cfg.llm_prefilter):
         if cfg.llm_provider == "keyword":
             items = _keyword(chunk, ids)
         else:

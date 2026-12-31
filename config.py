@@ -59,6 +59,7 @@ class Config:
     llm_model: str = "claude-opus-5-6"  # for ollama e.g. "qwen3:14b"
     llm_base_url: str = ""           # openai-compatible or ollama server
     llm_num_ctx: int = 16384         # ollama context window; its small default would cut prompts
+    llm_prefilter: bool = False      # large models read every line; small local ones are always prefiltered
     llm_think: bool = False          # ollama reasoning mode: slower, may judge better (untested)
     channel_notes: str = ""          # how this speaker trades, added to the model's instructions
     # how this channel trades

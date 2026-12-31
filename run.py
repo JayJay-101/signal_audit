@@ -371,7 +371,7 @@ class Video:
             "speech": [self.start_ms, self.end_ms, c.whisper_model, c.whisper_beam, c.vad_min_silence_ms],
             "clock": [c.crops, c.clock_dense_s, c.clock_dense_step_s, c.clock_periodic_s],
             "screen": [c.header_step_s],
-            "intent": [c.llm_provider, c.llm_model, c.llm_num_ctx, c.llm_think, intent.system_prompt(c)],
+            "intent": [c.llm_provider, c.llm_model, c.llm_num_ctx, c.llm_think, c.llm_prefilter, intent.system_prompt(c)],
             "instrument": [c.data_provider, c.merge_window_s],
             "score": [SCORING_VERSION, self.meta["trade_date"], c.reaction_delay_s, c.slippage_points, c.slippage_pct,
                       c.max_hold_min, c.max_gap_min, c.breakeven_pct, c.default_sl_pct, c.default_target_pct,
