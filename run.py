@@ -145,7 +145,8 @@ class Video:
     def do_intent(self):
         words = pd.read_csv(self.dir / "words.csv", keep_default_na=False)
         cached = read_json(self.dir / "llm_raw.json", {})
-        calls, raw = intent.extract(self.cfg, words, self.screen(), cached)
+        calls, raw = intent.extract(self.cfg, words, self.screen(), cached,
+                                    save=lambda replies: write_json(self.dir / "llm_raw.json", {**cached, **replies}))
         write_json(self.dir / "llm_raw.json", raw)
         write_json(self.dir / "intents.json", calls)
 

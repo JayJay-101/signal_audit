@@ -438,3 +438,29 @@ def test_without_prefilter_every_line_is_classified():
     classified = lambda **kw: sorted(i for _, ids in intent.chunks(utts, core=60, **kw) for i in ids)
     assert classified(prefilter=False) == list(range(130))
     assert len(classified()) == 44
+
+
+def test_requests_run_in_parallel_and_saved_replies_survive_a_failure(monkeypatch):
+    import json
+    import threading
+
+    import config
+
+    gate = threading.Barrier(3, timeout=5)  # only passes if three requests are in flight together
+    calls = []
+
+    def fake(cfg, prompt):
+        calls.append(prompt)
+        gate.wait()
+        if prompt == "c" and calls.count("c") == 1:
+            raise RuntimeError("limit")
+        return json.dumps({"calls": [prompt]})
+
+    monkeypatch.setattr(intent, "_anthropic", fake)
+    saved = {}
+    with pytest.raises(RuntimeError):
+        intent._ask(config.Config(), ["a", "b", "c"], {}, save=saved.update)
+    assert len(saved) == 2
+    gate = threading.Barrier(1)
+    replies, _ = intent._ask(config.Config(), ["a", "b", "c"], saved)
+    assert replies == [["a"], ["b"], ["c"]] and len(calls) == 4

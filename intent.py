@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 import requests
@@ -217,7 +218,35 @@ def phrase_times(utt: dict, quote: str) -> tuple[int, int, bool]:
     return utt["start_ms"], utt["end_ms"], False
 
 
-def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict) -> tuple[list[dict], dict]:
+def _ask(cfg: Config, prompts: list[str], cached: dict, save=None) -> tuple[list, dict]:
+    """One request per chunk. They are independent, so cloud models get several at once (a local GPU one).
+    Each reply is saved as it arrives, so a failure or disconnect never pays for the same chunk twice."""
+    call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama, "colab": _colab}[cfg.llm_provider]
+    # keyed by model and instructions too, so switching models never reuses another model's reply
+    prefix = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(system_prompt(cfg), cfg.llm_think)}\n"
+    raw = {prefix + p: cached[prefix + p] for p in prompts if prefix + p in cached}
+    todo = [p for p in prompts if prefix + p not in raw]
+    workers = 1 if cfg.llm_provider == "ollama" else max(cfg.llm_parallel, 1)
+    print(f"  intent: {len(todo)} requests to make ({len(raw)} already saved), {workers} at a time", flush=True)
+    with ThreadPoolExecutor(workers) as pool:
+        futures = {pool.submit(call, cfg, p): p for p in todo}
+        error = None
+        for done, future in enumerate(as_completed(futures), 1):
+            try:
+                raw[prefix + futures[future]] = future.result()
+            except Exception as exc:  # keep collecting the others before giving up
+                error = exc
+                continue
+            if save:
+                save(raw)
+            print(f"  intent: {done}/{len(todo)} done", flush=True)
+    if error:
+        raise error
+    return [json.loads(raw[prefix + p])["calls"] for p in prompts], raw
+
+
+def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict,
+            save=None) -> tuple[list[dict], dict]:
     """cached maps prompt -> raw model reply, so reruns cost nothing and are deterministic."""
     def screen_label(ms):
         seen = screen[(screen.media_ms <= ms) & (screen.underlying.fillna("") != "")] if len(screen) else screen
@@ -231,19 +260,15 @@ def extract(cfg: Config, words: pd.DataFrame, screen: pd.DataFrame, cached: dict
                 labels.append(label)
         return " | ".join(labels)
 
-    utts, found, raw = utterances(words), {}, {}
-    # small local models do better on shorter chunks
+    utts, found = utterances(words), {}
     small = cfg.llm_provider in ("ollama", "keyword")
-    for chunk, ids in chunks(utts, core=20 if small else 60, prefilter=small or cfg.llm_prefilter):
-        if cfg.llm_provider == "keyword":
-            items = _keyword(chunk, ids)
-        else:
-            prompt = _prompt(chunk, ids, screen_label)
-            call = {"anthropic": _anthropic, "openai": _openai, "ollama": _ollama, "colab": _colab}[cfg.llm_provider]
-            # keyed by model and instructions too, so switching models never reuses another model's reply
-            key = f"{cfg.llm_provider}:{cfg.llm_model}:{hash_text(system_prompt(cfg), cfg.llm_think)}\n{prompt}"
-            raw[key] = cached.get(key) or call(cfg, prompt)
-            items = json.loads(raw[key])["calls"]
+    parts = list(chunks(utts, core=20 if small else 60, prefilter=small or cfg.llm_prefilter))
+    replies, raw = [], {}
+    if cfg.llm_provider == "keyword":
+        replies = [_keyword(chunk, ids) for chunk, ids in parts]
+    else:
+        replies, raw = _ask(cfg, [_prompt(chunk, ids, screen_label) for chunk, ids in parts], cached, save)
+    for (chunk, ids), items in zip(parts, replies):
         for item in items:
             if item["intent"] == "COMMENTARY" or item["utterance_id"] not in ids:
                 continue
