@@ -112,11 +112,22 @@ class Video:
     def do_screen(self):
         video = self.media()["video"]
         boxes = read_json(self.dir / "crops.json")
-        media = fetch.probe_media(video)
-        frames = ocr_clock.iter_frames(video, self.start_ms, self.end_ms, self.cfg.header_step_s,
-                                       media["width"], media["height"])
-        screen = instrument.screen_timeline(frames, boxes["header"])
-        write_csv(self.dir / "screen.csv", screen)
+        # progress is checkpointed every 300 frames, so a disconnect resumes instead of starting over
+        partial = self.dir / f"screen.partial-{self.fingerprints()['screen']}.csv"
+        old = pd.read_csv(partial) if partial.exists() else pd.DataFrame()
+        start = self.start_ms
+        if len(old):
+            start = int(old.media_ms.max()) + int(self.cfg.header_step_s * 1000)
+            print(f"  screen: resuming at video minute {start / 60000:.1f}")
+        join = lambda new: pd.concat([old, new], ignore_index=True) if len(old) else new
+        if start < self.end_ms:
+            media = fetch.probe_media(video)
+            frames = ocr_clock.iter_frames(video, start, self.end_ms, self.cfg.header_step_s,
+                                           media["width"], media["height"])
+            old = join(instrument.screen_timeline(frames, boxes["header"],
+                                                  save=lambda new: write_csv(partial, join(new))))
+        write_csv(self.dir / "screen.csv", old)
+        partial.unlink(missing_ok=True)
 
     def segments(self):
         if not hasattr(self, "_segments"):

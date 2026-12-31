@@ -117,7 +117,7 @@ def _borrow(panes: list[dict]) -> list[dict]:
     return panes
 
 
-def screen_timeline(frames, box) -> pd.DataFrame:
+def screen_timeline(frames, box, save=None) -> pd.DataFrame:
     """OCR the header strip of every sampled frame: one row per (time, pane)."""
     rows, read, done = [], ocr_clock.CachedReader(), 0
     started = time.time()
@@ -127,6 +127,8 @@ def screen_timeline(frames, box) -> pd.DataFrame:
         rows += [{"media_ms": t, "pane": i, **pane} for i, pane in enumerate(panes)]
         done += 1
         if done % 300 == 0:
+            if save:
+                save(pd.DataFrame(rows))
             print(f"  screen: {done} frames, {(time.time() - started) / done:.2f}s each, "
                   f"{read.reused / max(read.reused + read.reads, 1):.0%} of boxes reused", flush=True)
     return pd.DataFrame(rows)

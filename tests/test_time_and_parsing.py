@@ -389,3 +389,45 @@ def test_cached_reader_reuses_unchanged_text_and_catches_a_one_digit_change():
     assert "28.75" in text(frame("28.75", noise=1)) and read.reads == before
     assert "28.76" in text(frame("28.76", noise=2))
     assert "28.16" in text(frame("28.16", noise=3))
+
+
+def test_screen_stage_resumes_after_an_interruption(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+    import pandas as pd
+
+    import config
+    import run
+
+    (tmp_path / "crops.json").write_text('{"header": [0, 0, 1, 1]}')
+    frame = np.zeros((8, 8, 3), np.uint8)
+    starts, stop_at = [], [700]
+
+    def frames(path, start, end, step, w, h):
+        starts.append(start)
+        for t in range(start, end, 1000):
+            if t // 1000 == stop_at[0]:
+                raise KeyboardInterrupt("disconnected")
+            yield t, frame
+
+    monkeypatch.setattr(run.ocr_clock, "iter_frames", frames)
+    monkeypatch.setattr(run.ocr_clock, "CachedReader", FakeReader)
+    monkeypatch.setattr(run.fetch, "probe_media", lambda p: {"width": 8, "height": 8})
+    video = SimpleNamespace(cfg=config.Config(), dir=tmp_path, start_ms=0, end_ms=1_000_000,
+                            media=lambda: {"video": "v"}, fingerprints=lambda: {"screen": "abc"})
+    with pytest.raises(KeyboardInterrupt):
+        run.Video.do_screen(video)
+    stop_at[0] = -1
+    run.Video.do_screen(video)
+    assert starts == [0, 600_000]
+    got = pd.read_csv(tmp_path / "screen.csv")
+    assert list(got.media_ms) == list(range(0, 1_000_000, 1000))
+    assert not list(tmp_path.glob("screen.partial*"))
+
+
+class FakeReader:
+    reads = reused = 0
+
+    def __call__(self, img):
+        return []
