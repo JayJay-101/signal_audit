@@ -198,6 +198,8 @@ def timeline(frames, header_box, debug_dir=None) -> pd.DataFrame:
     tracker, events = Tracker(), []
     last_boxes, last_sightings, age = [], [], 0
     for n, (t, img) in enumerate(frames):
+        if debug_dir and n % 300 == 60 and not events:  # nothing found so far: keep samples to diagnose why
+            cv2.imwrite(str(debug_dir / f"sample_{t // 1000:06d}.png"), img)
         if n and n % 200 == 0:
             print(f"  zones: {n} frames, {len(events)} zones so far", flush=True)
         boxes = find_boxes(img)  # cheap colour test first: OCR only when a box appears or moves

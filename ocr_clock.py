@@ -24,6 +24,8 @@ def _engine(side: int = 960):
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
         # the default scales the short side UP to 736 px, which makes wide header strips very slow
         _ENGINES[side] = RapidOCR(params={"Det.limit_type": "max", "Det.limit_side_len": side})
+        # set after construction (it resets the level): "detection result is empty" is normal with no chart up
+        logging.getLogger("RapidOCR").setLevel(logging.ERROR)
     return _ENGINES[side]
 
 
