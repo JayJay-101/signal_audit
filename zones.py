@@ -17,7 +17,7 @@ import instrument
 import ocr_clock
 
 AXIS_RE = re.compile(r"\d{1,4}\.\d\d")
-LEVEL_RE = re.compile(r"\d{2,4}")
+LEVEL_RE = re.compile(r"(?:BASE\s*:?\s*)?(\d{2,4})", re.I)  # "81" and "BASE: 81"
 CONFIRM = 2       # consecutive samples before a box counts as shown
 SAME_PCT = 3.0    # edges within this are the same box
 
@@ -45,6 +45,11 @@ def find_boxes(img) -> list[tuple[int, int, int, int]]:
         inside = fill[top:bottom, x:x + w]  # candles above the box can inflate the component: judge the box
         columns = np.where(rows[edges].any(axis=0))[0]
         if inside.mean() < 0.4:
+            continue
+        # the shading must stop at the edges; if it carries on, a line is hiding the real border
+        left, right = x + columns[0], x + columns[-1] + 1
+        outside = (fill[max(top - 14, 0):max(top - 6, 0), left:right], fill[bottom + 6:bottom + 14, left:right])
+        if any(strip.size and strip.mean() > 0.5 for strip in outside):
             continue
         boxes.append((int(x + columns[0]), top, int(x + columns[-1] + 1), bottom))
     return sorted(boxes)
@@ -111,8 +116,8 @@ def read_zones(img, items) -> list[dict]:
         x1 = box[2]
         top, bottom = price(top_y), price(bottom_y)
         line = black_line_below(img, box)
-        levels = [float(t) for t, r in items
-                  if LEVEL_RE.fullmatch(t.strip()) and x0 - 40 <= r[0] < axis_x and float(t) > top * 1.01]
+        levels = [float(m[1]) for t, r in items
+                  if (m := LEVEL_RE.fullmatch(t.strip())) and x0 - 40 <= r[0] < axis_x and float(m[1]) > top * 1.01]
         out.append({"box": box, "top": round(top, 2), "bottom": round(bottom, 2),
                     "stop": round(price(line), 2) if line else None, "target": min(levels) if levels else None})
     return out
@@ -192,5 +197,6 @@ def timeline(frames, header_box, debug_dir=None) -> pd.DataFrame:
                 cv2.putText(marked, f"{z['top']:g}-{z['bottom']:g} stop {z['stop']} tgt {z['target']}",
                             (x0, max(y0 - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
             cv2.imwrite(str(debug_dir / f"zone_{t // 1000:06d}.png"), marked)
+            cv2.imwrite(str(debug_dir / f"raw_{t // 1000:06d}.png"), img)
     columns = ["media_ms", "underlying", "strike", "option_type", "top", "bottom", "stop", "target"]
     return pd.DataFrame(events, columns=columns)
