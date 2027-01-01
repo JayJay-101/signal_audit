@@ -487,14 +487,14 @@ def trade_zones(cfg, v, events: pd.DataFrame):
                                                     "pnl_points", "mfe_points", "mae_points")}})
     table = pd.DataFrame(rows)
     out = Path(cfg.output_dir) / v.scope
-    write_csv(out / "zone_results.csv", table)
+    write_csv(out / f"zone_results_{v.vid}.csv", table)  # one file per video
     print(table.to_string(index=False) if len(table) else "no zones found")
     done = table[table.outcome.isin(report.DECIDED)] if len(table) else table
     if len(done):
         for label, part in (("first entry per box", done[done.entry_no == 1]), ("with re-entries", done)):
             print(f"{label}: {len(part)} trades, profitable {(part.pnl_points > 0).sum()}, "
                   f"target hit {(part.outcome == 'HIT').sum()}, total points {part.pnl_points.sum():.2f}")
-    print(f"saved {out / 'zone_results.csv'}; check the marked frames in {v.dir / 'zones_debug'}")
+    print(f"saved {out / f'zone_results_{v.vid}.csv'}; check the marked frames in {v.dir / 'zones_debug'}")
 
 
 def probe(cfg, args):
