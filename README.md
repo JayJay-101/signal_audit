@@ -118,7 +118,8 @@ Or export browser cookies to a file and set `"cookies_file"`.
 run.main(['zones', '--config', 'config.json', '--url', URL, '--start-min', '10', '--duration-min', '120'])
 ```
 Needs a finished `process` run for the same slice. Reads the teal boxes, the black line under them (stop) and
-the next level label above (target), and trades a box only when price comes into it after it is on screen.
+the next level label above (target). It buys when price comes into a box that is on screen, and again each
+time price leaves upward and returns, until the stop is hit or the box is redrawn or removed.
 Writes `zone_results.csv`, plus marked frames in `work/<id>/<slice>/zones_debug/` so you can check what it read.
 `--force all` re-reads the video.
 

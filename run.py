@@ -440,7 +440,12 @@ def score_zones(cfg, args):
         frames = ocr_clock.iter_frames(video, v.start_ms, v.end_ms, 5.0, media["width"], media["height"])
         write_csv(events_path, zones.timeline(frames, read_json(v.dir / "crops.json")["header"], debug))
     events = pd.read_csv(events_path)
+    if "last_seen_ms" not in events:
+        raise SystemExit("zones.csv is from an older version: rerun with --force all")
+    trade_zones(cfg, v, events)
 
+
+def trade_zones(cfg, v, events: pd.DataFrame):
     provider = marketdata.ScreenProvider(cfg)
     screen = v.screen()
     provider.load(screen, pd.Series([v.ist(int(t)) for t in screen.media_ms]))
@@ -450,8 +455,10 @@ def score_zones(cfg, args):
         later = events.iloc[n + 1:]
         later = later[(later.underlying == z.underlying) & (later.strike == z.strike)
                       & (later.option_type == z.option_type)]
-        replaced_at = v.ist(int(later.media_ms.iloc[0])) if len(later) else None
         when = v.ist(int(z.media_ms))
+        valid_until = v.ist(int(z.last_seen_ms)) + timedelta(seconds=60)
+        if len(later):  # redrawn: the old levels stop counting
+            valid_until = min(valid_until, v.ist(int(later.media_ms.iloc[0])))
         inst = {"underlying": z.underlying, "strike": int(z.strike), "option_type": z.option_type, "expiry": None}
         bars = provider.bars(inst, v.trade_date)
         hours = config.session(v.trade_date, EXCHANGE[z.underlying], v.trade_date)
@@ -460,41 +467,34 @@ def score_zones(cfg, args):
                "strike": int(z.strike), "type": z.option_type, "zone_top": z.top, "zone_bottom": z.bottom,
                "stop": z.stop, "target": z.target}
         if not hours or not hours[0] <= when < hours[1]:
-            row["outcome"] = "OUTSIDE_SESSION"
+            rows.append({**row, "outcome": "OUTSIDE_SESSION"})
         elif not len(before):
-            row["outcome"] = "NO_DATA"
+            rows.append({**row, "outcome": "NO_DATA"})
         elif before.close.iloc[-1] < z.bottom:
-            row["outcome"] = "SKIPPED_PRICE_BELOW_ZONE"
+            rows.append({**row, "outcome": "SKIPPED_PRICE_BELOW_ZONE"})
         else:
-            position = {"call_time": when, "side": "BUY", "option_type": z.option_type, "quoted_entry": None,
-                        "condition": {"level": z.top, "direction": "below", "basis": "premium"},
-                        "sl": {"price": z.stop} if z.stop == z.stop and z.stop < z.bottom else None,
-                        "target": {"price": z.target} if z.target == z.target else None,
-                        "updates": [], "exit_time": None}
-            res = score.score_call(position, bars, marketdata.empty(), hours, strict, provider.step)[-1]
-            entry = res["entry_time"]
-            blank = {"entry_price": None, "exit_price": None, "pnl_points": None, "mfe_points": None,
-                     "mae_points": None}
-            if entry and replaced_at and entry > replaced_at:  # he had redrawn the box before price got there
-                res.update(outcome="NOT_TRIGGERED", exit_reason="ZONE_REPLACED", **blank)
-            elif entry and any(a <= entry < b for a, b in taken):
-                res.update(outcome="SKIPPED_TRADE_OPEN", exit_reason=None, **blank)
-            elif "data_gap" in res["flags"]:
-                res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN", pnl_points=None, exit_price=None)
-            elif entry and res["exit_time"]:
-                taken.append((entry, res["exit_time"]))
-            row.update({k: res[k] for k in ("outcome", "exit_reason", "entry_price", "exit_price", "pnl_points",
-                                              "mfe_points", "mae_points")})
-        rows.append(row)
+            trades = zones.trade_zone(z._asdict(), bars, when, valid_until, hours, strict, provider.step)
+            for number, res in enumerate(trades, 1):
+                entry = res["entry_time"]
+                if entry and any(a <= entry < b for a, b in taken):
+                    res.update(outcome="SKIPPED_TRADE_OPEN", exit_reason=None, entry_price=None, exit_price=None,
+                               pnl_points=None, mfe_points=None, mae_points=None)
+                elif entry and res["outcome"] != "NO_DATA" and res["exit_time"]:
+                    taken.append((entry, res["exit_time"]))
+                rows.append({**row, "entry_no": number,
+                             "entered": entry.strftime("%H:%M:%S") if entry else None,
+                             **{k: res[k] for k in ("outcome", "exit_reason", "entry_price", "exit_price",
+                                                    "pnl_points", "mfe_points", "mae_points")}})
     table = pd.DataFrame(rows)
     out = Path(cfg.output_dir) / v.scope
     write_csv(out / "zone_results.csv", table)
     print(table.to_string(index=False) if len(table) else "no zones found")
     done = table[table.outcome.isin(report.DECIDED)] if len(table) else table
     if len(done):
-        print(f"\nzone trades with a result: {len(done)}, profitable: {(done.pnl_points > 0).sum()}, "
-              f"target hit: {(done.outcome == 'HIT').sum()}, total points: {done.pnl_points.sum():.2f}")
-    print(f"saved {out / 'zone_results.csv'}; check the marked frames in {debug}")
+        for label, part in (("first entry per box", done[done.entry_no == 1]), ("with re-entries", done)):
+            print(f"{label}: {len(part)} trades, profitable {(part.pnl_points > 0).sum()}, "
+                  f"target hit {(part.outcome == 'HIT').sum()}, total points {part.pnl_points.sum():.2f}")
+    print(f"saved {out / 'zone_results.csv'}; check the marked frames in {v.dir / 'zones_debug'}")
 
 
 def probe(cfg, args):

@@ -15,6 +15,7 @@ import pandas as pd
 
 import instrument
 import ocr_clock
+import score
 
 AXIS_RE = re.compile(r"\d{1,4}\.\d\d")
 LEVEL_RE = re.compile(r"(?:BASE\s*:?\s*)?(\d{2,4})", re.I)  # "81" and "BASE: 81"
@@ -136,7 +137,7 @@ class Tracker:
     """Turns per-frame sightings into 'a new zone is now showing' events, one per instrument and box."""
 
     def __init__(self):
-        self.shown, self.pending = {}, {}
+        self.shown, self.pending, self.live = {}, {}, {}
 
     def update(self, t: int, sightings: list[tuple[tuple, dict]]) -> list[dict]:
         events, seen = [], {}
@@ -147,6 +148,7 @@ class Tracker:
                 seen[key]["target"] = min(filter(None, (seen[key]["target"], zone["target"])))
         for key, zone in seen.items():
             if key in self.shown and same_zone(zone, self.shown[key]):
+                self.live[key]["last_seen_ms"] = t
                 self.pending.pop(key, None)
                 continue
             first, hits = self.pending.get(key, (zone, 0))
@@ -154,11 +156,41 @@ class Tracker:
             if hits >= CONFIRM:
                 self.shown[key] = zone
                 self.pending.pop(key, None)
-                events.append({"media_ms": t, "underlying": key[0], "strike": key[1], "option_type": key[2],
-                               **{k: zone[k] for k in ("top", "bottom", "stop", "target")}})
+                self.live[key] = {"media_ms": t, "last_seen_ms": t, "underlying": key[0], "strike": key[1],
+                                  "option_type": key[2], **{k: zone[k] for k in ("top", "bottom", "stop", "target")}}
+                events.append(self.live[key])  # same dict: later sightings extend last_seen_ms
             else:
                 self.pending[key] = (zone if hits == 1 else first, hits)
         return events
+
+
+def trade_zone(zone: dict, bars: pd.DataFrame, shown_at, valid_until, hours, cfg, step) -> list[dict]:
+    """Every trade a viewer could take from one box: buy when price comes into it, sell at the target or stop,
+    and buy again each time price leaves upward and returns. Ends when the stop is hit (box broken), the box
+    is redrawn or gone (valid_until), or data runs out."""
+    top, stop, target = zone["top"], zone["stop"], zone["target"]
+    position = {"side": "BUY", "option_type": zone["option_type"], "quoted_entry": None,
+                "condition": {"level": top, "direction": "below", "basis": "premium"},
+                "sl": {"price": stop} if stop == stop and stop and stop < zone["bottom"] else None,
+                "target": {"price": target} if target == target and target else None,
+                "updates": [], "exit_time": None}
+    trades, start = [], shown_at
+    while start < valid_until and len(trades) < 20:
+        res = score.score_call({**position, "call_time": start}, bars, bars.iloc[:0], hours, cfg, step)[-1]
+        if res["entry_time"] and res["entry_time"] > valid_until:
+            res.update(outcome="NOT_TRIGGERED", exit_reason="ZONE_GONE_BEFORE_ENTRY", entry_time=None,
+                       entry_price=None, exit_price=None, pnl_points=None, mfe_points=None, mae_points=None)
+        if "data_gap" in res["flags"]:
+            res.update(outcome="NO_DATA", exit_reason="CHART_LEFT_SCREEN", pnl_points=None, exit_price=None)
+        if res["entry_time"] or not trades:  # an untriggered first try is worth a row; later ones are not
+            trades.append(res)
+        if not res["entry_time"] or res["outcome"] == "NO_DATA" or res["exit_reason"] == "SL" or not res["exit_time"]:
+            break
+        back_above = bars[(bars.ts > res["exit_time"]) & (bars.low > top)]
+        if back_above.empty:
+            break
+        start = back_above.ts.iloc[0].to_pydatetime()
+    return trades
 
 
 def timeline(frames, header_box, debug_dir=None) -> pd.DataFrame:
@@ -198,5 +230,5 @@ def timeline(frames, header_box, debug_dir=None) -> pd.DataFrame:
                             (x0, max(y0 - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
             cv2.imwrite(str(debug_dir / f"zone_{t // 1000:06d}.png"), marked)
             cv2.imwrite(str(debug_dir / f"raw_{t // 1000:06d}.png"), img)
-    columns = ["media_ms", "underlying", "strike", "option_type", "top", "bottom", "stop", "target"]
+    columns = ["media_ms", "last_seen_ms", "underlying", "strike", "option_type", "top", "bottom", "stop", "target"]
     return pd.DataFrame(events, columns=columns)

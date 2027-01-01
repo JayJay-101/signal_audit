@@ -57,3 +57,26 @@ def test_base_label_counts_as_a_target():
     y = int(100 + 900 * (math.log(120) - math.log(81)))
     items = [i for i in items if i[0] not in ("100", "110")] + [("BASE: 81", (370, y - 7, 405, y + 7))]
     assert zones.read_zones(img, items)[0]["target"] == 81
+
+
+def test_one_box_gives_repeated_trades_until_the_stop_breaks_it():
+    from datetime import datetime, timedelta
+
+    import pandas as pd
+
+    import config
+
+    t0 = datetime(2026, 12, 29, 10, 0, tzinfo=config.IST)
+    # above, dip in, target, back above, dip in, target, back above, dip in, stop, back, dip (ignored)
+    path = [100, 94, 94, 101, 98, 94, 94, 101, 98, 94, 94, 80, 99, 94, 94, 101]
+    bars = pd.DataFrame({"ts": [t0 + timedelta(seconds=10 * i) for i in range(len(path))],
+                         "open": path, "high": path, "low": path, "close": path})
+    zone = {"option_type": "PE", "top": 95, "bottom": 85, "stop": 81, "target": 100}
+    hours = (t0.replace(hour=9, minute=15), t0.replace(hour=15, minute=30))
+    cfg = config.Config(reaction_delay_s=0, slippage_points=0)
+    trades = zones.trade_zone(zone, bars, t0 - timedelta(seconds=1), t0 + timedelta(minutes=10), hours, cfg,
+                              timedelta(seconds=10))
+    assert [(x["outcome"], x["exit_reason"]) for x in trades] == [("HIT", "TARGET"), ("HIT", "TARGET"), ("MISS", "SL")]
+    gone = zones.trade_zone(zone, bars, t0 - timedelta(seconds=1), t0 + timedelta(seconds=35), hours, cfg,
+                            timedelta(seconds=10))
+    assert [x["outcome"] for x in gone] == ["HIT"]
