@@ -508,11 +508,21 @@ def probe(cfg, args):
         sources["file"] = (args.video_file, start * 1000)
     else:
         info = fetch.video_info(cfg, args.url)
+        minutes = (info["duration_s"] or 0) / 60
+        print(f"{info['title']!r}: {minutes:.0f} min, status {info['live_status']}, date {info['trade_date']}")
+        if info["live_status"] in ("is_live", "is_upcoming", "post_live"):
+            raise SystemExit("this stream is still live or YouTube is still processing it: try again later")
+        if start + 20 > (info["duration_s"] or 0):
+            raise SystemExit(f"--start-min {args.start_min:g} is past the end of this {minutes:.0f}-minute video")
         for h in (360, 480, 720):
             paths = fetch.download(cfg, args.url, info["video_id"], h, (start, start + 20))
             sources[str(h)] = (paths["video"], 0)
     for label, (path, base) in sources.items():
         img = ocr_clock.grab(path, base + 10_000)
+        if img is None:
+            size = Path(path).stat().st_size
+            print(f"\n== {label}: no picture in the downloaded clip ({Path(path).name}, {size} bytes)")
+            continue
         cv2.imwrite(str(out / f"frame_{label}.png"), img)
         boxes = {**ocr_clock.detect_crops(path, int(base), int(base) + 20_000, instrument.is_chart_header, 4), **cfg.crops}
         print(f"\n== {label}: {img.shape[1]}x{img.shape[0]} crops={boxes}")
